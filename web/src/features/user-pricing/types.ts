@@ -23,6 +23,7 @@ export type ModelDiscountRecord = {
   user_id?: number
   model_name: string
   discount_ratio: number
+  remark?: string
   enabled?: boolean
   created_at?: number
   updated_at?: number

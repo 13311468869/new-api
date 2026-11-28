@@ -29,6 +29,9 @@ type UserModelDiscount struct {
 
 	DiscountRatio float64 `json:"discount_ratio" gorm:"type:double;not null;default:1"`
 
+	// Remark 是展示给客户的备注（如「限时 8 折」「代理价」），仅用于展示。
+	Remark string `json:"remark" gorm:"type:varchar(255)"`
+
 	Enabled   bool  `json:"enabled" gorm:"not null;default:true"`
 	CreatedAt int64 `json:"created_at" gorm:"bigint"`
 	UpdatedAt int64 `json:"updated_at" gorm:"bigint"`
@@ -47,6 +50,10 @@ func normalizeUserModelDiscount(userId int, row UserModelDiscount) (UserModelDis
 	row.UserId = userId
 	row.ModelName = name
 	row.DiscountRatio = clampDiscountRatio(row.DiscountRatio)
+	row.Remark = strings.TrimSpace(row.Remark)
+	if len([]rune(row.Remark)) > 255 {
+		row.Remark = string([]rune(row.Remark)[:255])
+	}
 	return row, nil
 }
 

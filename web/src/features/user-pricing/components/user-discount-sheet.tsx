@@ -47,6 +47,7 @@ type EditableRow = {
   key: string
   model_name: string
   discount_ratio: number
+  remark: string
 }
 
 interface Props {
@@ -68,6 +69,7 @@ function toEditable(record: ModelDiscountRecord): EditableRow {
     key: nextKey(),
     model_name: record.model_name,
     discount_ratio: Math.round(ratio * 10000) / 100,
+    remark: record.remark ?? '',
   }
 }
 
@@ -76,6 +78,7 @@ function emptyRow(modelName = ''): EditableRow {
     key: nextKey(),
     model_name: modelName,
     discount_ratio: 100,
+    remark: '',
   }
 }
 
@@ -148,6 +151,7 @@ export function UserDiscountSheet(props: Props) {
       const payload: ModelDiscountRecord[] = rows.map((row) => ({
         model_name: row.model_name.trim(),
         discount_ratio: clampPercent(row.discount_ratio) / 100,
+        remark: row.remark.trim(),
       }))
       const data = await adminUpdateUserModelDiscounts(props.user.id, payload)
       setRows(data.map(toEditable))
@@ -240,8 +244,8 @@ export function UserDiscountSheet(props: Props) {
                         {t('系统中不存在该模型名，这条折扣不会生效')}
                       </p>
                     )}
-                  <div className='mt-2 grid max-w-xs grid-cols-1 gap-2'>
-                    <label className='space-y-1'>
+                  <div className='mt-2 flex flex-wrap items-end gap-2'>
+                    <label className='w-32 space-y-1'>
                       <span className='text-muted-foreground text-xs'>
                         {t('客户倍率')} (%)
                       </span>
@@ -255,6 +259,19 @@ export function UserDiscountSheet(props: Props) {
                           updateRow(row.key, {
                             discount_ratio: Number(e.target.value),
                           })
+                        }
+                      />
+                    </label>
+                    <label className='min-w-[200px] flex-1 space-y-1'>
+                      <span className='text-muted-foreground text-xs'>
+                        {t('备注（客户可见）')}
+                      </span>
+                      <Input
+                        value={row.remark}
+                        maxLength={255}
+                        placeholder={t('例如：限时 8 折')}
+                        onChange={(e) =>
+                          updateRow(row.key, { remark: e.target.value })
                         }
                       />
                     </label>
