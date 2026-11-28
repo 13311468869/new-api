@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -45,8 +46,14 @@ func isBinaryContentType(contentType string) bool {
 }
 
 // RecordRequestPayload 记录客户请求报文，供日志详情排障，异步写库，不阻塞转发。
-// 只记录真正进入转发流程的请求（调用点位于计费预扣之后）。
+// 只记录真正进入转发流程的请求（调用点位于预扣与渠道选择之后）。
 func RecordRequestPayload(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
+	// 可观测性功能绝不允许影响转发主链路：任何意外都吞掉，只记系统日志。
+	defer func() {
+		if r := recover(); r != nil {
+			common.SysError(fmt.Sprintf("request payload recorder panicked: %v", r))
+		}
+	}()
 	if c == nil || c.Request == nil || relayInfo == nil {
 		return
 	}
@@ -67,12 +74,20 @@ func RecordRequestPayload(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
 	})
 }
 
+// channelIdOf 安全读取渠道 id：ChannelMeta 尚未初始化（nil）时返回 0，避免解引用 panic。
+func channelIdOf(relayInfo *relaycommon.RelayInfo) int {
+	if relayInfo == nil || relayInfo.ChannelMeta == nil {
+		return 0
+	}
+	return relayInfo.ChannelMeta.ChannelId
+}
+
 func buildRequestPayloadRow(c *gin.Context, relayInfo *relaycommon.RelayInfo) *model.RelayRequestPayload {
 	row := &model.RelayRequestPayload{
 		RequestId:   c.GetString(common.RequestIdKey),
 		UserId:      relayInfo.UserId,
 		TokenId:     relayInfo.TokenId,
-		ChannelId:   relayInfo.ChannelId,
+		ChannelId:   channelIdOf(relayInfo),
 		ModelName:   relayInfo.OriginModelName,
 		RequestPath: c.Request.URL.Path,
 		Method:      c.Request.Method,

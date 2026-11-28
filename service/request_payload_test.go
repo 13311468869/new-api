@@ -77,3 +77,30 @@ func TestIsBinaryContentType(t *testing.T) {
 	assert.False(t, isBinaryContentType("application/json"))
 	assert.False(t, isBinaryContentType("text/event-stream"))
 }
+
+// 回归：ChannelMeta 尚未初始化时（渠道选择之前）绝不能因解引用 nil 而 panic，
+// 否则可观测性功能会把正常转发请求打成 500。
+func TestBuildRequestPayloadRowWithoutChannelMetaDoesNotPanic(t *testing.T) {
+	c := newRequestPayloadTestContext(t, `{"model":"gpt-4o"}`, "application/json")
+	info := &relaycommon.RelayInfo{
+		UserId:          9,
+		TokenId:         12,
+		OriginModelName: "gpt-4o",
+	}
+
+	assert.NotPanics(t, func() {
+		row := buildRequestPayloadRow(c, info)
+		require.NotNil(t, row)
+		assert.Equal(t, 0, row.ChannelId)
+		assert.Equal(t, "gpt-4o", row.ModelName)
+	})
+}
+
+func TestRecordRequestPayloadWithoutChannelMetaDoesNotPanic(t *testing.T) {
+	c := newRequestPayloadTestContext(t, `{"model":"gpt-4o"}`, "application/json")
+	info := &relaycommon.RelayInfo{UserId: 9, TokenId: 12, OriginModelName: "gpt-4o"}
+
+	assert.NotPanics(t, func() {
+		RecordRequestPayload(c, info)
+	})
+}

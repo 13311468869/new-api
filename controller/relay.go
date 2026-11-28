@@ -186,8 +186,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
 	}
-	// 客户请求报文留档：只记录通过预扣校验、真正要转发上游的请求，异步写库。
-	service.RecordRequestPayload(c, relayInfo)
 	defer func() {
 		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 	}()
@@ -201,6 +199,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// 客户请求报文留档：必须等 ChannelMeta 初始化后再记录（否则 channel_id 为空），
+	// 且只记一次，避免重试重复落库。
+	requestPayloadRecorded := false
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
@@ -214,6 +215,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
+		if !requestPayloadRecorded {
+			service.RecordRequestPayload(c, relayInfo)
+			requestPayloadRecorded = true
+		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
 			break
