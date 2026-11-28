@@ -411,6 +411,7 @@ func InitResources() error {
 	}
 
 	service.StartAuthArtifactCleanup()
+	service.StartRequestPayloadCleanup()
 
 	return nil
 }

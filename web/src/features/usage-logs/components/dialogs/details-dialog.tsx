@@ -51,6 +51,7 @@ import {
   LogIn,
   Workflow,
 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -104,6 +105,7 @@ import {
   RequestPluginRecord,
 } from '../request-plugin-record'
 import { DetailRow, DetailSection } from './log-detail-layout'
+import { RequestPayloadDialog } from './request-payload-dialog'
 
 // Maps a channel-update changed-field token (as recorded by the backend audit)
 // to its i18n label key for display in the audit details.
@@ -547,6 +549,7 @@ interface DetailsDialogProps {
 export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
+  const [payloadOpen, setPayloadOpen] = useState(false)
   const other = parseLogOther(props.log.other)
   const typeConfig = getLogTypeConfig(props.log.type)
 
@@ -695,9 +698,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
   )
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={props.onOpenChange}
+    <>
+      <Dialog
+        open={props.open}
+        onOpenChange={props.onOpenChange}
       title={
         <>
           {t('Log Details')}
@@ -729,6 +733,21 @@ export function DetailsDialog(props: DetailsDialogProps) {
               label={t('Request ID')}
               value={props.log.request_id}
               mono
+            />
+          )}
+          {props.log.request_id && (
+            <DetailRow
+              label={t('请求报文')}
+              value={
+                <Button
+                  variant='link'
+                  size='sm'
+                  className='h-auto p-0 text-xs'
+                  onClick={() => setPayloadOpen(true)}
+                >
+                  {t('查看请求报文（保留 24 小时）')}
+                </Button>
+              }
             />
           )}
           {props.log.upstream_request_id && (
@@ -1457,6 +1476,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
       </div>
     </Dialog>
+      <RequestPayloadDialog
+        requestId={props.log.request_id ?? ''}
+        open={payloadOpen}
+        onOpenChange={setPayloadOpen}
+      />
+    </>
   )
 }
 

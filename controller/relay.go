@@ -186,6 +186,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if newAPIError = relay.PrepareRequestBilling(c, relayInfo); newAPIError != nil {
 		return
 	}
+	// 客户请求报文留档：只记录通过预扣校验、真正要转发上游的请求，异步写库。
+	service.RecordRequestPayload(c, relayInfo)
 	defer func() {
 		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 	}()

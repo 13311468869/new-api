@@ -181,3 +181,42 @@ export async function getTaskArtifacts(taskId: string) {
   )
   return parseTaskArtifactsResponse(response.data)
 }
+
+// ============================================================================
+// Request Payload API
+// ============================================================================
+
+export type RequestPayloadRecord = {
+  id: number
+  request_id: string
+  user_id: number
+  token_id: number
+  channel_id: number
+  model_name: string
+  request_path: string
+  method: string
+  content_type: string
+  is_stream: boolean
+  body_bytes: number
+  truncated: boolean
+  body_omitted_reason: string
+  body: string
+  created_at: number
+}
+
+export type RequestPayloadResponse = {
+  request_id: string
+  items: RequestPayloadRecord[]
+  retention: string
+}
+
+/** 拉取某条日志对应的客户请求报文，服务端只保留最近 24 小时。 */
+export async function getLogRequestPayload(requestId: string) {
+  if (!requestId) return { request_id: '', items: [], retention: '24h' }
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: RequestPayloadResponse
+  }>(`/api/log/payload?request_id=${encodeURIComponent(requestId)}`)
+  return res.data?.data ?? { request_id: requestId, items: [], retention: '24h' }
+}

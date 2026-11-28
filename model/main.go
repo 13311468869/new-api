@@ -377,6 +377,7 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&UserModelDiscount{},
+		&RelayRequestPayload{},
 	)
 	if err != nil {
 		return err

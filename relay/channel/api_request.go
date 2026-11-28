@@ -592,9 +592,8 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 			resp.Proto)
 	}
 
-	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
-		c.Set(common2.UpstreamRequestIdKey, upID)
-	}
+	// 上游请求 id：不再只认 new-api 的 X-Oneapi-Request-Id，按候选表提取所有常见上游 id。
+	common2.CaptureUpstreamRequestId(c, resp.Header)
 
 	// 流式响应：上游头在这里就整体转发一次，自建协议的渠道路径（不经过 StreamScannerHandler）
 	// 也能带出上游头；后续渠道再设 SSE 头会覆盖 Content-Type 等冲突项。

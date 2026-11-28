@@ -41,14 +41,10 @@ var hopByHopHeaders = map[string]struct{}{
 // ShouldCopyUpstreamHeader checks whether a given upstream response header
 // should be copied to the client response. It returns false for hop-by-hop
 // headers, Content-Length / Content-Encoding (managed separately) and
-// X-Oneapi-Request-Id (to preserve the local instance ID). When the upstream
-// header is X-Oneapi-Request-Id, the value is captured into the Gin context
-// for later logging.
+// X-Oneapi-Request-Id (to preserve the local instance ID).
+// 上游请求 id 的提取统一走 common.CaptureUpstreamRequestId，这里只负责是否转发。
 func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 	if strings.EqualFold(k, common.RequestIdKey) {
-		if c != nil && len(v) > 0 {
-			c.Set(common.UpstreamRequestIdKey, v[0])
-		}
 		return false
 	}
 	if _, blocked := hopByHopHeaders[strings.ToLower(k)]; blocked {
