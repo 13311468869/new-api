@@ -38,13 +38,21 @@ var hopByHopHeaders = map[string]struct{}{
 	"content-length":      {},
 }
 
+// upstreamVersionHeaderKey 是上游 new-api 实例的版本头。透传会让客户端看到
+// 上游版本号而不是本机版本，容易误判部署结果，因此保留本机值。
+const upstreamVersionHeaderKey = "X-New-Api-Version"
+
 // ShouldCopyUpstreamHeader checks whether a given upstream response header
 // should be copied to the client response. It returns false for hop-by-hop
-// headers, Content-Length / Content-Encoding (managed separately) and
-// X-Oneapi-Request-Id (to preserve the local instance ID).
+// headers, Content-Length / Content-Encoding (managed separately),
+// X-Oneapi-Request-Id (to preserve the local instance ID) and
+// X-New-Api-Version (to preserve the local version).
 // 上游请求 id 的提取统一走 common.CaptureUpstreamRequestId，这里只负责是否转发。
 func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 	if strings.EqualFold(k, common.RequestIdKey) {
+		return false
+	}
+	if strings.EqualFold(k, upstreamVersionHeaderKey) {
 		return false
 	}
 	if _, blocked := hopByHopHeaders[strings.ToLower(k)]; blocked {
