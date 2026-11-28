@@ -28,6 +28,7 @@ import type { PricingModel } from '@/features/pricing/types'
 import { cn } from '@/lib/utils'
 
 import { getSelfModelDiscounts } from './api'
+import { rateLabel, zheLabel } from './lib/rate'
 import { WILDCARD_MODEL } from './types'
 import type { ModelDiscountRecord } from './types'
 
@@ -62,19 +63,6 @@ function categoryOf(model: PricingModel): Exclude<Category, 'all'> {
 
 function isNeutral(record: ModelDiscountRecord): boolean {
   return (record.discount_ratio ?? 1) >= 1
-}
-
-/** 0.45 → 4.5折 */
-function zheLabel(rate: number): string {
-  const zhe = Math.round(rate * 100) / 10
-  return `${zhe}折`
-}
-
-function rateLabel(record: ModelDiscountRecord): string {
-  const rate = Number(record.discount_ratio)
-  if (!Number.isFinite(rate) || rate >= 1) return '原价'
-  if (rate <= 0) return '免费'
-  return zheLabel(rate)
 }
 
 type RowData = {
@@ -282,7 +270,7 @@ export function MyPricing() {
                                     : 'border-emerald-500/50 text-emerald-600 dark:text-emerald-400'
                                 )}
                               >
-                                {rateLabel(row.discount)}
+                                {rateLabel(row.discount.discount_ratio)}
                               </span>
                             </td>
                             <td className='text-muted-foreground px-4 py-3 align-middle'>
