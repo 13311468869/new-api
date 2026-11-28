@@ -74,8 +74,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
-	// 客户专属分项折扣（扩展）：按模型读取该客户配置的折扣率
+	// 客户专属倍率（扩展）：按模型读取该客户配置的倍率，作用于最终价格。
 	discounts := userpricing.GetDiscounts(info.UserId, billingModelName)
+	customerRatio := discounts.Ratio
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(billingModelName) == billing_setting.BillingModeTieredExpr {
@@ -124,35 +125,21 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		imageRatio, _ = ratio_setting.GetImageRatio(billingModelName)
 		audioRatio = ratio_setting.GetAudioRatio(billingModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(billingModelName)
-		// 客户分项折扣（扩展）：逐项缩放倍率，结算链路会原样继承这些字段
-		if !discounts.IsNeutral() {
-			modelRatio = discounts.ApplyInput(modelRatio)
-			completionRatio = discounts.ApplyOutput(completionRatio)
-			cacheRatio = discounts.ApplyCache(cacheRatio)
-			cacheCreationRatio = discounts.ApplyCache(cacheCreationRatio)
-			cacheCreationRatio5m = discounts.ApplyCache(cacheCreationRatio5m)
-			cacheCreationRatio1h = discounts.ApplyCache(cacheCreationRatio1h)
-			cacheCreationRatio12h = discounts.ApplyCache(cacheCreationRatio12h)
-			imageRatio = discounts.ApplyImage(imageRatio)
-			audioRatio = discounts.ApplyAudio(audioRatio)
-			audioCompletionRatio = discounts.ApplyAudio(audioCompletionRatio)
-		}
 		ratio := modelRatio * groupRatioInfo.GroupRatio
 		quota, err := common.QuotaFromFloatStrict(preConsumedTokens * ratio)
 		if err != nil {
 			return hosttypes.PriceData{}, err
 		}
 		preConsumedQuota = quota
+		if !discounts.IsNeutral() {
+			preConsumedQuota, _ = common.QuotaRoundChecked(float64(preConsumedQuota) * customerRatio)
+		}
 		if _, image := info.Request.(*dto.ImageRequest); image {
 			info.ImageQuotaBeforeGroup = preConsumedTokens * modelRatio
 		}
 	} else {
 		if meta.ImagePriceRatio != 0 {
 			modelPrice = modelPrice * meta.ImagePriceRatio
-		}
-		// 客户分项折扣（扩展）：按次固定价使用「按次」折扣
-		if !discounts.IsNeutral() {
-			modelPrice = discounts.ApplyFixed(modelPrice)
 		}
 		if _, image := info.Request.(*dto.ImageRequest); image {
 			info.ImageQuotaBeforeGroup = modelPrice * common.QuotaPerUnit
@@ -194,6 +181,8 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		CacheCreation1hRatio:  cacheCreationRatio1h,
 		CacheCreation12hRatio: cacheCreationRatio12h,
 		QuotaToPreConsume:     preConsumedQuota,
+		CustomerRatio:         customerRatio,
+		CustomerRatioSet:      true,
 	}
 	if usePrice {
 		for name, ratio := range meta.BillingRatios {
@@ -218,6 +207,9 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	}
 	if usePrice {
 		quotaToPreConsume := priceData.ApplyOtherRatiosToFloat(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
+		if !discounts.IsNeutral() {
+			quotaToPreConsume *= customerRatio
+		}
 		quota, err := common.QuotaFromFloatStrict(quotaToPreConsume)
 		if err != nil {
 			return hosttypes.PriceData{}, err
@@ -262,20 +254,17 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	var quota int
 	freeModel := false
 
-	// 客户专属分项折扣（扩展）：按次固定价用「按次」折扣，按量计费用「输入」折扣
+	// 客户专属倍率（扩展）：作用于最终价格，预扣额度按倍率折减。
 	discounts := userpricing.GetDiscounts(info.UserId, info.GetBillingModelName())
-	if !discounts.IsNeutral() {
-		if usePrice {
-			modelPrice = discounts.ApplyFixed(modelPrice)
-		} else {
-			modelRatio = discounts.ApplyInput(modelRatio)
-		}
-	}
+	customerRatio := discounts.Ratio
 	if usePrice {
 		var err error
 		quota, err = common.QuotaFromFloatStrict(modelPrice * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
 		if err != nil {
 			return hosttypes.PriceData{}, err
+		}
+		if !discounts.IsNeutral() {
+			quota, _ = common.QuotaRoundChecked(float64(quota) * customerRatio)
 		}
 		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 			if groupRatioInfo.GroupRatio == 0 || modelPrice == 0 {
@@ -290,6 +279,9 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 		if err != nil {
 			return hosttypes.PriceData{}, err
 		}
+		if !discounts.IsNeutral() {
+			quota, _ = common.QuotaRoundChecked(float64(quota) * customerRatio)
+		}
 		modelPrice = -1
 		if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
 			if groupRatioInfo.GroupRatio == 0 || modelRatio == 0 {
@@ -300,12 +292,15 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	}
 
 	priceData := hosttypes.PriceData{
-		FreeModel:      freeModel,
-		ModelPrice:     modelPrice,
-		ModelRatio:     modelRatio,
-		UsePrice:       usePrice,
-		Quota:          quota,
-		GroupRatioInfo: groupRatioInfo,
+		FreeModel:         freeModel,
+		ModelPrice:        modelPrice,
+		ModelRatio:        modelRatio,
+		UsePrice:          usePrice,
+		Quota:             quota,
+		QuotaToPreConsume: quota,
+		GroupRatioInfo:    groupRatioInfo,
+		CustomerRatio:     customerRatio,
+		CustomerRatioSet:  true,
 	}
 	return priceData, nil
 }
@@ -378,15 +373,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
-	// 客户专属分项折扣（扩展）：表达式计费的单价写在系数里，这里按计费项
-	// 改写系数，得到折后表达式。预扣、结算、账单展示共用同一条表达式。
-	if discounts := userpricing.GetDiscounts(info.UserId, billingModelName); !discounts.IsNeutral() {
-		if discounted, err := userpricing.DiscountedBillingExpr(exprStr, discounts); err == nil {
-			exprStr = discounted
-		} else {
-			logger.LogWarn(c, "apply user discounts to billing expr failed: model=%s err=%v", billingModelName, err)
-		}
-	}
+	// 客户专属倍率（扩展）：表达式计费不改动系数，预扣额度在结算额度上统一乘倍率。
+	discounts := userpricing.GetDiscounts(info.UserId, billingModelName)
+	customerRatio := discounts.Ratio
 	exprHash := billingexpr.ExprHashString(exprStr)
 	usedVars := billingexpr.UsedVarsByHash(exprStr, exprHash)
 	if usedVars["u"] {
@@ -454,6 +443,9 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
+	if !discounts.IsNeutral() {
+		preConsumedQuota, _ = common.QuotaRoundChecked(float64(preConsumedQuota) * customerRatio)
+	}
 
 	freeModel := false
 	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume {
@@ -488,6 +480,8 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		FreeModel:         freeModel,
 		GroupRatioInfo:    groupRatioInfo,
 		QuotaToPreConsume: preConsumedQuota,
+		CustomerRatio:     customerRatio,
+		CustomerRatioSet:  true,
 	}
 
 	logger.LogDebug(c, "model_price_helper_tiered result: model=%s preConsume=%d quotaBeforeGroup=%.2f groupRatio=%.2f tier=%s", billingModelName, preConsumedQuota, quotaBeforeGroup, groupRatioInfo.GroupRatio, trace.MatchedTier)

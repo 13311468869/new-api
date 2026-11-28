@@ -304,6 +304,10 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
 
 	var audioInputQuota decimal.Decimal
+	// 客户专属倍率（扩展）：作用于最终价格，口径与分组倍率一致。
+	// CustomerRatioSet 为 true 才生效；倍率 0 表示免费，1 表示原价。
+	customerRatio := relayInfo.PriceData.CustomerRatio
+	customerFree := relayInfo.PriceData.CustomerRatioSet && customerRatio == 0
 	if !relayInfo.PriceData.UsePrice {
 		baseTokens := dPromptTokens
 
@@ -361,8 +365,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
 		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
+		// 客户专属倍率（扩展）：作用于最终价格。
+		if relayInfo.PriceData.CustomerRatioSet && customerRatio != 1 {
+			quotaCalculateDecimal = quotaCalculateDecimal.Mul(decimal.NewFromFloat(customerRatio))
+		}
 
-		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
+		if !customerFree && !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
 		}
 		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
@@ -373,6 +381,11 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
 		quotaCalculateDecimal = relayInfo.PriceData.ApplyOtherRatiosToDecimal(quotaCalculateDecimal)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
+		if relayInfo.PriceData.CustomerRatioSet {
+			if customerRatio := relayInfo.PriceData.CustomerRatio; customerRatio != 1 {
+				quotaCalculateDecimal = quotaCalculateDecimal.Mul(decimal.NewFromFloat(customerRatio))
+			}
+		}
 		quota, clamp := common.QuotaFromDecimalChecked(quotaCalculateDecimal)
 		summary.Quota = quota
 		noteQuotaClamp(relayInfo, clamp)
@@ -380,7 +393,7 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 	if !summary.hasBillableUsage() {
 		summary.Quota = 0
-	} else if !ratio.IsZero() && summary.Quota == 0 {
+	} else if !customerFree && !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
 	}
 

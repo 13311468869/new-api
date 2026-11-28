@@ -596,6 +596,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
 
+	// 流式响应：上游头在这里就整体转发一次，自建协议的渠道路径（不经过 StreamScannerHandler）
+	// 也能带出上游头；后续渠道再设 SSE 头会覆盖 Content-Type 等冲突项。
+	if info.IsStream {
+		service.CopyUpstreamHeadersToClient(c, resp.Header)
+	}
+
 	// The transport closes req.Body once it has written it. Closing it here
 	// would abort a body still being written after an early response and
 	// make the transport drop the connection that carries the response.

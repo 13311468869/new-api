@@ -8,31 +8,26 @@ import (
 	"gorm.io/gorm"
 )
 
-// 折扣作用到的计费项。每一项都是 0-1 的折扣率：
-// 1 表示原价，0.8 表示 8 折，0 表示该项免费。
-const (
-	DiscountItemInput    = "input"    // 输入 token（模型基础倍率）
-	DiscountItemOutput   = "output"   // 输出 token（补全倍率）
-	DiscountItemCache    = "cache"    // 缓存命中与缓存写入
-	DiscountItemImage    = "image"    // 图片 token
-	DiscountItemAudio    = "audio"    // 音频 token
-	DiscountItemFixed    = "fixed"    // 按次 / 任务固定价
-	DiscountItemWildcard = "*"        // 模型名通配：该客户所有模型的默认折扣
-)
+// DiscountItemWildcard 模型名通配："*" 表示该客户所有模型的默认倍率。
+const DiscountItemWildcard = "*"
 
-// UserModelDiscount 客户在某个模型上的分项折扣配置。
-// ModelName 支持传 "*"，表示该客户所有模型的默认折扣。
+// UserModelDiscount 客户在某个模型上的专属倍率配置。
+// ModelName 支持传 "*"，表示该客户所有模型的默认倍率。
+//
+// DiscountRatio 是作用在最终价格上的客户倍率，口径与分组倍率一致：
+//   - 1 表示原价；
+//   - 0.8 表示 8 折；
+//   - 0 表示免费；
+//   - 取值被限制在 [0, 1]，不允许加价。
+//
+// 历史版本曾有输入/输出/缓存/图片/音频/按次六个分项折扣列，这些列仍保留在
+// 数据库表里，但代码不再读写；新逻辑只使用 DiscountRatio。
 type UserModelDiscount struct {
 	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"`
 	UserId    int    `json:"user_id" gorm:"not null;uniqueIndex:idx_user_model_discount"`
 	ModelName string `json:"model_name" gorm:"type:varchar(255);not null;uniqueIndex:idx_user_model_discount"`
 
-	DiscountInput  float64 `json:"discount_input" gorm:"type:double;not null;default:1"`
-	DiscountOutput float64 `json:"discount_output" gorm:"type:double;not null;default:1"`
-	DiscountCache  float64 `json:"discount_cache" gorm:"type:double;not null;default:1"`
-	DiscountImage  float64 `json:"discount_image" gorm:"type:double;not null;default:1"`
-	DiscountAudio  float64 `json:"discount_audio" gorm:"type:double;not null;default:1"`
-	DiscountFixed  float64 `json:"discount_fixed" gorm:"type:double;not null;default:1"`
+	DiscountRatio float64 `json:"discount_ratio" gorm:"type:double;not null;default:1"`
 
 	Enabled   bool  `json:"enabled" gorm:"not null;default:true"`
 	CreatedAt int64 `json:"created_at" gorm:"bigint"`
@@ -43,30 +38,27 @@ func (UserModelDiscount) TableName() string {
 	return "user_model_discounts"
 }
 
-// normalizeUserModelDiscount 规范一条折扣配置，返回可写入的副本。
+// normalizeUserModelDiscount 规范一条倍率配置，返回可写入的副本。
 func normalizeUserModelDiscount(userId int, row UserModelDiscount) (UserModelDiscount, error) {
 	name := strings.TrimSpace(row.ModelName)
 	if name == "" {
 		return UserModelDiscount{}, errors.New("model name cannot be empty")
 	}
-	clamp := func(v float64) float64 {
-		if v < 0 {
-			return 0
-		}
-		if v > 1 {
-			return 1
-		}
-		return v
-	}
 	row.UserId = userId
 	row.ModelName = name
-	row.DiscountInput = clamp(row.DiscountInput)
-	row.DiscountOutput = clamp(row.DiscountOutput)
-	row.DiscountCache = clamp(row.DiscountCache)
-	row.DiscountImage = clamp(row.DiscountImage)
-	row.DiscountAudio = clamp(row.DiscountAudio)
-	row.DiscountFixed = clamp(row.DiscountFixed)
+	row.DiscountRatio = clampDiscountRatio(row.DiscountRatio)
 	return row, nil
+}
+
+// clampDiscountRatio 把客户倍率规范到 [0, 1]：负数按免费处理，大于 1 压回原价。
+func clampDiscountRatio(ratio float64) float64 {
+	if ratio <= 0 {
+		return 0
+	}
+	if ratio > 1 {
+		return 1
+	}
+	return ratio
 }
 
 func ListUserModelDiscounts(userId int) ([]UserModelDiscount, error) {
@@ -75,15 +67,15 @@ func ListUserModelDiscounts(userId int) ([]UserModelDiscount, error) {
 	return rows, err
 }
 
-// ListEnabledUserModelDiscounts 返回全部启用中的折扣，供内存缓存加载。
+// ListEnabledUserModelDiscounts 返回全部启用中的倍率配置，供内存缓存加载。
 func ListEnabledUserModelDiscounts() ([]UserModelDiscount, error) {
 	var rows []UserModelDiscount
 	err := DB.Where("enabled = ?", true).Find(&rows).Error
 	return rows, err
 }
 
-// ReplaceUserModelDiscounts 用给定列表整体覆盖某个客户的折扣配置；
-// 传空列表等于清空。折扣率会被规范到 [0, 1]。
+// ReplaceUserModelDiscounts 用给定列表整体覆盖某个客户的倍率配置；
+// 传空列表等于清空。倍率会被规范到 [0, 1]。
 func ReplaceUserModelDiscounts(userId int, rows []UserModelDiscount) error {
 	if userId <= 0 {
 		return errors.New("invalid user id")
@@ -117,4 +109,29 @@ func ReplaceUserModelDiscounts(userId int, rows []UserModelDiscount) error {
 		}
 		return tx.Create(&normalized).Error
 	})
+}
+
+// BackfillLegacyDiscountRatio 把旧六分项折扣的存量行回填到新的单一倍率列。
+// 旧列 discount_input 等仍物理保留在表中，但不再读写；回填以旧输入折扣为准。
+// 该语句幂等：只有新列仍为默认值 1、且旧输入折扣不等于 1 的行才会被回填。
+// 全新数据库没有旧列时直接跳过，避免启动报「列不存在」。
+func BackfillLegacyDiscountRatio() error {
+	cols, err := DB.Migrator().ColumnTypes(&UserModelDiscount{})
+	if err != nil {
+		return err
+	}
+	hasLegacy := false
+	for _, col := range cols {
+		if strings.EqualFold(col.Name(), "discount_input") {
+			hasLegacy = true
+			break
+		}
+	}
+	if !hasLegacy {
+		return nil
+	}
+	return DB.Exec(
+		`UPDATE user_model_discounts SET discount_ratio = discount_input
+		 WHERE discount_ratio = 1 AND discount_input IS NOT NULL AND discount_input <> 1`,
+	).Error
 }

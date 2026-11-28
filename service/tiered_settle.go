@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/userpricing"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -264,6 +265,11 @@ func TryTieredSettle(relayInfo *relaycommon.RelayInfo, params billingexpr.TokenP
 			quota = snap.EstimatedQuotaAfterGroup
 		}
 		return true, quota, nil
+	}
+
+	// 客户专属倍率（扩展）：在最终额度上统一乘倍率，不改动表达式系数。
+	if discounts := userpricing.GetDiscounts(relayInfo.UserId, snap.ModelName); !discounts.IsNeutral() {
+		tr.ActualQuotaAfterGroup, _ = common.QuotaRoundChecked(float64(tr.ActualQuotaAfterGroup) * discounts.Ratio)
 	}
 
 	// Surface any single-request saturation from settlement onto RelayInfo so the

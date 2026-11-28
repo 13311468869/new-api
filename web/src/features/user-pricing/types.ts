@@ -16,38 +16,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-// 客户专属分项折扣（扩展）类型定义
-
-export type DiscountItemKey =
-  | 'discount_input'
-  | 'discount_output'
-  | 'discount_cache'
-  | 'discount_image'
-  | 'discount_audio'
-  | 'discount_fixed'
+// 客户专属倍率（扩展）类型定义
 
 export type ModelDiscountRecord = {
   id?: number
   user_id?: number
   model_name: string
-  discount_input: number
-  discount_output: number
-  discount_cache: number
-  discount_image: number
-  discount_audio: number
-  discount_fixed: number
+  discount_ratio: number
   enabled?: boolean
   created_at?: number
   updated_at?: number
 }
-
-export const DISCOUNT_ITEMS: { key: DiscountItemKey; label: string }[] = [
-  { key: 'discount_input', label: '输入' },
-  { key: 'discount_output', label: '输出' },
-  { key: 'discount_cache', label: '缓存' },
-  { key: 'discount_image', label: '图片' },
-  { key: 'discount_audio', label: '音频' },
-  { key: 'discount_fixed', label: '按次' },
-]
 
 export const WILDCARD_MODEL = '*'

@@ -70,6 +70,8 @@ func TestStreamScannerHandler_RequestKeepAliveHandoff(t *testing.T) {
 				Header: http.Header{
 					"X-Reasoning-Included": {"true"},
 					"X-Codex-Turn-State":   {"turn-state"},
+					"X-Relay-Trace-Id":     {"trace-123"},
+					"Content-Encoding":     {"gzip"},
 				},
 				Body: io.NopCloser(strings.NewReader("data: chunk\n\ndata: [DONE]\n\n")),
 			}
@@ -91,6 +93,8 @@ func TestStreamScannerHandler_RequestKeepAliveHandoff(t *testing.T) {
 				assert.Equal(t, "data: chunk\n\n", writer.Body.String())
 				assert.Equal(t, "true", writer.Result().Header.Get("X-Reasoning-Included"))
 				assert.Equal(t, "turn-state", writer.Result().Header.Get("X-Codex-Turn-State"))
+				assert.Equal(t, "trace-123", writer.Result().Header.Get("X-Relay-Trace-Id"))
+				assert.Empty(t, writer.Result().Header.Get("Content-Encoding"))
 			}
 		})
 	}

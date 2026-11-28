@@ -358,16 +358,11 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 	}
 	other.SetPublic("billing_mode", "tiered_expr")
 	other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
-	// 客户专属分项折扣（扩展）：与分组倍率分开展示，避免折扣被折叠进倍率里看不清
+	// 客户专属倍率（扩展）：与分组倍率分开展示，避免倍率被折叠进分组倍率里看不清。
 	if relayInfo.UserId > 0 {
 		if discounts := userpricing.GetDiscounts(relayInfo.UserId, snap.ModelName); !discounts.IsNeutral() {
 			other.SetPublic("user_discounts", map[string]float64{
-				"input":  discounts.Input,
-				"output": discounts.Output,
-				"cache":  discounts.Cache,
-				"image":  discounts.Image,
-				"audio":  discounts.Audio,
-				"fixed":  discounts.Fixed,
+				"ratio": discounts.Ratio,
 			})
 		}
 	}

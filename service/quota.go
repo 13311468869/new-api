@@ -49,29 +49,26 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 }
 
 func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
-	// 客户分项折扣（扩展）：零值视为原价
-	discounts := info.Discounts.Normalized()
+	// 客户专属倍率（扩展）：统一作用于最终价格。0 表示免费，1 表示原价。
+	// 调用方通过 userpricing.GetDiscounts 赋值，未配置时得到 1。
+	customerRatio := info.Discounts.Ratio
+	ratio := decimal.NewFromFloat(customerRatio)
 	if info.UsePrice {
 		modelPrice := decimal.NewFromFloat(info.ModelPrice)
 		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
 		groupRatio := decimal.NewFromFloat(info.GroupRatio)
-		fixedDiscount := decimal.NewFromFloat(discounts.Fixed)
 
-		quota := modelPrice.Mul(quotaPerUnit).Mul(groupRatio).Mul(fixedDiscount)
+		quota := modelPrice.Mul(quotaPerUnit).Mul(groupRatio).Mul(ratio)
 		return common.QuotaFromDecimalChecked(quota)
 	}
 
 	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(info.ModelName))
 	audioRatio := decimal.NewFromFloat(ratio_setting.GetAudioRatio(info.ModelName))
 	audioCompletionRatio := decimal.NewFromFloat(ratio_setting.GetAudioCompletionRatio(info.ModelName))
-	// 注意：输入项折扣已经在 modelRatio 上体现（调用方传入的是折后模型倍率），
-	// 这里只对输出/音频两个「另行查表」的倍率补折扣。
-	outputDiscount := decimal.NewFromFloat(discounts.Output)
-	audioDiscount := decimal.NewFromFloat(discounts.Audio)
 
 	groupRatio := decimal.NewFromFloat(info.GroupRatio)
 	modelRatio := decimal.NewFromFloat(info.ModelRatio)
-	ratio := groupRatio.Mul(modelRatio)
+	groupModelRatio := groupRatio.Mul(modelRatio)
 
 	inputTextTokens := decimal.NewFromInt(int64(info.InputDetails.TextTokens))
 	outputTextTokens := decimal.NewFromInt(int64(info.OutputDetails.TextTokens))
@@ -80,14 +77,15 @@ func calculateAudioQuota(info QuotaInfo) (int, *common.QuotaClamp) {
 
 	quota := decimal.Zero
 	quota = quota.Add(inputTextTokens)
-	quota = quota.Add(outputTextTokens.Mul(completionRatio).Mul(outputDiscount))
-	quota = quota.Add(inputAudioTokens.Mul(audioRatio).Mul(audioDiscount))
-	quota = quota.Add(outputAudioTokens.Mul(audioRatio).Mul(audioCompletionRatio).Mul(audioDiscount))
+	quota = quota.Add(outputTextTokens.Mul(completionRatio))
+	quota = quota.Add(inputAudioTokens.Mul(audioRatio))
+	quota = quota.Add(outputAudioTokens.Mul(audioRatio).Mul(audioCompletionRatio))
 
-	quota = quota.Mul(ratio)
+	quota = quota.Mul(groupModelRatio).Mul(ratio)
 
-	// If ratio is not zero and quota is less than or equal to zero, set quota to 1
-	if !ratio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
+	// If ratio is not zero and quota is less than or equal to zero, set quota to 1.
+	// 客户倍率为 0（免费）时不抬升，否则免费配置会被算成 1 额度。
+	if customerRatio != 0 && !groupModelRatio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
 		quota = decimal.NewFromInt(1)
 	}
 
@@ -117,11 +115,8 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	audioOutTokens := usage.OutputTokenDetails.AudioTokens
 	groupRatio := ratio_setting.GetGroupRatio(relayInfo.UsingGroup)
 	modelRatio, _, _ := ratio_setting.GetModelRatio(modelName)
-	// 客户分项折扣（扩展）：预扣阶段还没走 PriceData，这里直接折到模型倍率上
+	// 客户专属倍率（扩展）：预扣阶段同样读取，最终额度在 calculateAudioQuota 里统一乘倍率。
 	discounts := userpricing.GetDiscounts(relayInfo.UserId, modelName)
-	if !discounts.IsNeutral() {
-		modelRatio = discounts.ApplyInput(modelRatio)
-	}
 
 	autoGroup, exists := common.GetContextKey(ctx, constant.ContextKeyAutoGroup)
 	if exists {

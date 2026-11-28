@@ -1,0 +1,91 @@
+name: Build custom binary & image
+
+# 两人协作的统一构建入口：谁推代码，构建都由 CI 产出，产物按 commit SHA 命名。
+# 与官方的 docker-build.yml / docker-image-branch.yml 互不干扰（那两份在 fork 上推官方仓库会失败）。
+
+on:
+  push:
+    branches: [dev]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}   # 13311468869/new-api
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 版本号写进 VERSION 文件：Dockerfile 的 bun 阶段和 Go 的 ldflags 都读它
+      - name: Stamp version
+        id: ver
+        run: |
+          SHA=$(git rev-parse --short=9 HEAD)
+          echo "v-${SHA}-custom" > VERSION
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${SHA}" >> "$GITHUB_OUTPUT"
+          cat VERSION
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.ver.outputs.image_tag }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+
+      # 同时产出裸二进制：沿用现有「scp 到服务器 + Dockerfile.custom」流程时可直接下载，
+      # 不需要镜像仓库、不需要改服务器 compose。
+      - name: Export binary
+        run: |
+          IMG="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.ver.outputs.image_tag }}"
+          docker create --name export "$IMG"
+          docker cp export:/new-api ./new-api-linux-amd64
+          docker rm export
+          chmod +x ./new-api-linux-amd64
+          ls -la ./new-api-linux-amd64
+          sha256sum ./new-api-linux-amd64 | tee sha256.txt
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: new-api-linux-amd64-${{ steps.ver.outputs.sha }}
+          path: |
+            new-api-linux-amd64
+            sha256.txt
+          retention-days: 30
+
+      - name: Summary
+        run: |
+          {
+            echo "### 构建完成"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "|---|---|"
+            echo "| commit | \`${{ github.sha }}\` |"
+            echo "| 版本号 | \`v-${{ steps.ver.outputs.sha }}-custom\` |"
+            echo "| 镜像 | \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.ver.outputs.image_tag }}\` |"
+            echo "| 二进制 | Actions 页面 Artifacts 下载 |"
+          } >> "$GITHUB_STEP_SUMMARY"

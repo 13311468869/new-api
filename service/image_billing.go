@@ -23,6 +23,8 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 	info.ImageRequestCount = count
 	var quota int
 	var err error
+	customerRatio := info.PriceData.CustomerRatio
+	applyCustomerRatio := info.PriceData.CustomerRatioSet && customerRatio != 1
 	if snap := info.TieredBillingSnapshot; snap != nil && snap.BillingMode == "tiered_expr" {
 		// Token-only image expressions must not acquire a quantity multiplier.
 		if snap.EstimatedImageCount == nil {
@@ -44,6 +46,9 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			beforeGroup *= snap.PreConsumeMultiplier
 		}
 		quota, err = billingexpr.QuotaRoundStrict(beforeGroup * info.PriceData.GroupRatioInfo.GroupRatio)
+		if err == nil && applyCustomerRatio {
+			quota, _ = common.QuotaRoundChecked(float64(quota) * customerRatio)
+		}
 		if err == nil {
 			snap.EstimatedImageCount = trace.ImageCount
 			snap.EstimatedQuotaBeforeGroup = beforeGroup
@@ -66,6 +71,9 @@ func PrepareImageBillingForRequest(c *gin.Context, info *relaycommon.RelayInfo, 
 			base = info.PriceData.ModelPrice * common.QuotaPerUnit
 		}
 		quota, err = common.QuotaFromFloatStrict(info.PriceData.ApplyOtherRatiosToFloat(base * info.PriceData.GroupRatioInfo.GroupRatio))
+		if err == nil && applyCustomerRatio {
+			quota, _ = common.QuotaRoundChecked(float64(quota) * customerRatio)
+		}
 	}
 	if err != nil {
 		return types.NewErrorWithStatusCode(err, types.ErrorCodeModelPriceError, http.StatusBadRequest, types.ErrOptionWithSkipRetry())

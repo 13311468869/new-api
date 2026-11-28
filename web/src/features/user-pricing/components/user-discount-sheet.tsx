@@ -40,18 +40,13 @@ import {
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { adminGetUserModelDiscounts, adminUpdateUserModelDiscounts } from '../api'
-import { DISCOUNT_ITEMS, WILDCARD_MODEL } from '../types'
-import type { DiscountItemKey, ModelDiscountRecord } from '../types'
+import { WILDCARD_MODEL } from '../types'
+import type { ModelDiscountRecord } from '../types'
 
 type EditableRow = {
   key: string
   model_name: string
-  discount_input: number
-  discount_output: number
-  discount_cache: number
-  discount_image: number
-  discount_audio: number
-  discount_fixed: number
+  discount_ratio: number
 }
 
 interface Props {
@@ -68,17 +63,11 @@ function nextKey() {
 }
 
 function toEditable(record: ModelDiscountRecord): EditableRow {
-  const percent = (v: number | undefined) =>
-    Math.round((Number.isFinite(v as number) ? (v as number) : 1) * 10000) / 100
+  const ratio = Number.isFinite(record.discount_ratio) ? record.discount_ratio : 1
   return {
     key: nextKey(),
     model_name: record.model_name,
-    discount_input: percent(record.discount_input),
-    discount_output: percent(record.discount_output),
-    discount_cache: percent(record.discount_cache),
-    discount_image: percent(record.discount_image),
-    discount_audio: percent(record.discount_audio),
-    discount_fixed: percent(record.discount_fixed),
+    discount_ratio: Math.round(ratio * 10000) / 100,
   }
 }
 
@@ -86,12 +75,7 @@ function emptyRow(modelName = ''): EditableRow {
   return {
     key: nextKey(),
     model_name: modelName,
-    discount_input: 100,
-    discount_output: 100,
-    discount_cache: 100,
-    discount_image: 100,
-    discount_audio: 100,
-    discount_fixed: 100,
+    discount_ratio: 100,
   }
 }
 
@@ -163,12 +147,7 @@ export function UserDiscountSheet(props: Props) {
     try {
       const payload: ModelDiscountRecord[] = rows.map((row) => ({
         model_name: row.model_name.trim(),
-        discount_input: clampPercent(row.discount_input) / 100,
-        discount_output: clampPercent(row.discount_output) / 100,
-        discount_cache: clampPercent(row.discount_cache) / 100,
-        discount_image: clampPercent(row.discount_image) / 100,
-        discount_audio: clampPercent(row.discount_audio) / 100,
-        discount_fixed: clampPercent(row.discount_fixed) / 100,
+        discount_ratio: clampPercent(row.discount_ratio) / 100,
       }))
       const data = await adminUpdateUserModelDiscounts(props.user.id, payload)
       setRows(data.map(toEditable))
@@ -188,7 +167,7 @@ export function UserDiscountSheet(props: Props) {
           <SheetTitle>{t('客户定价设置')}</SheetTitle>
           <SheetDescription>
             {props.user?.username || '-'} (ID: {props.user?.id || '-'}) ·{' '}
-            {t('折扣按计费项分别设置，100% 表示原价')}
+            {t('客户倍率作用于最终价格，100% 表示原价')}
           </SheetDescription>
         </SheetHeader>
 
@@ -250,8 +229,8 @@ export function UserDiscountSheet(props: Props) {
                   </div>
                   <div className='mt-1 text-muted-foreground text-xs'>
                     {row.model_name === WILDCARD_MODEL
-                      ? t('该客户所有模型的默认折扣')
-                      : t('仅对该模型生效的折扣')}
+                      ? t('该客户所有模型的默认倍率')
+                      : t('仅对该模型生效的倍率')}
                   </div>
                   {row.model_name !== WILDCARD_MODEL &&
                     row.model_name.trim() !== '' &&
@@ -261,26 +240,24 @@ export function UserDiscountSheet(props: Props) {
                         {t('系统中不存在该模型名，这条折扣不会生效')}
                       </p>
                     )}
-                  <div className='mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3'>
-                    {DISCOUNT_ITEMS.map((item) => (
-                      <label key={item.key} className='space-y-1'>
-                        <span className='text-muted-foreground text-xs'>
-                          {t(item.label)} {t('折扣')} (%)
-                        </span>
-                        <Input
-                          type='number'
-                          min={0}
-                          max={100}
-                          step={1}
-                          value={row[item.key as DiscountItemKey]}
-                          onChange={(e) =>
-                            updateRow(row.key, {
-                              [item.key]: Number(e.target.value),
-                            } as Partial<EditableRow>)
-                          }
-                        />
-                      </label>
-                    ))}
+                  <div className='mt-2 grid max-w-xs grid-cols-1 gap-2'>
+                    <label className='space-y-1'>
+                      <span className='text-muted-foreground text-xs'>
+                        {t('客户倍率')} (%)
+                      </span>
+                      <Input
+                        type='number'
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={row.discount_ratio}
+                        onChange={(e) =>
+                          updateRow(row.key, {
+                            discount_ratio: Number(e.target.value),
+                          })
+                        }
+                      />
+                    </label>
                   </div>
                 </div>
               ))}
@@ -289,7 +266,7 @@ export function UserDiscountSheet(props: Props) {
 
           <p className='text-muted-foreground border-t pt-3 text-xs'>
             {t(
-              '提示：输入/输出/缓存/图片/音频分别作用于对应 token 计费项，按次作用于固定价任务；保存后立即影响预扣与实际结算。'
+              '提示：客户倍率统一作用于最终价格（与分组倍率口径一致），100% 原价、0% 免费，不允许加价；保存后立即影响预扣与实际结算。'
             )}
           </p>
         </div>

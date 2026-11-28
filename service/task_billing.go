@@ -420,9 +420,9 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		finalGroupRatio = groupRatio
 	}
 
-	// 客户分项折扣（扩展）：任务/按次计费按「按次」折扣计价
+	// 客户专属倍率（扩展）：任务/按次计费在最终额度上乘客户倍率。
 	if discounts := userpricing.GetDiscounts(task.UserId, modelName); !discounts.IsNeutral() {
-		finalGroupRatio *= discounts.Fixed
+		finalGroupRatio *= discounts.Ratio
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

@@ -1,8 +1,8 @@
-// Package userpricing 管理「客户专属分项折扣」的读取与缓存。
+// Package userpricing 管理「客户专属倍率」的读取与缓存。
 //
 // 设计目标：官方核心代码只留极少接入点，其余逻辑集中在这里。
 // 计费链路通过 GetDiscounts(userId, modelName) 拿到某个客户在某个模型上的
-// 分项折扣，再由调用方乘到对应的倍率上（输入/输出/缓存/图片/音频/按次）。
+// 客户倍率，再由调用方乘到最终价格上（口径与分组倍率一致）。
 package userpricing
 
 import (
@@ -12,24 +12,25 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-// Discounts 是某个客户在某个模型上的分项折扣率，1 表示原价。
+// Discounts 是某个客户在某个模型上的专属倍率，1 表示原价。
+// Ratio ∈ [0, 1]：1 原价，0.8 八折，0 免费；不允许加价。
 type Discounts struct {
-	Input  float64
-	Output float64
-	Cache  float64
-	Image  float64
-	Audio  float64
-	Fixed  float64
+	Ratio float64
 }
 
-// NeutralDiscounts 表示完全不打折。
+// NeutralDiscounts 表示完全不打折（原价）。
 func NeutralDiscounts() Discounts {
-	return Discounts{Input: 1, Output: 1, Cache: 1, Image: 1, Audio: 1, Fixed: 1}
+	return Discounts{Ratio: 1}
 }
 
-// IsNeutral 判断是否所有计费项都不打折，调用方可据此完全跳过折扣计算。
+// IsNeutral 判断是否原价，调用方可据此完全跳过倍率计算。
 func (d Discounts) IsNeutral() bool {
-	return d.Input == 1 && d.Output == 1 && d.Cache == 1 && d.Image == 1 && d.Audio == 1 && d.Fixed == 1
+	return d.Ratio == 1
+}
+
+// ApplyRatio 把客户倍率应用到给定价格（倍率/额度）上。
+func (d Discounts) ApplyRatio(price float64) float64 {
+	return price * d.Ratio
 }
 
 const cacheTTL = 60 * time.Second
@@ -41,7 +42,7 @@ var (
 	reloadMu sync.Mutex
 )
 
-// Reload 从数据库重新加载全部启用中的折扣。
+// Reload 从数据库重新加载全部启用中的倍率。
 func Reload() error {
 	rows, err := model.ListEnabledUserModelDiscounts()
 	if err != nil {
@@ -54,14 +55,13 @@ func Reload() error {
 			models = map[string]Discounts{}
 			built[row.UserId] = models
 		}
-		models[row.ModelName] = Discounts{
-			Input:  row.DiscountInput,
-			Output: row.DiscountOutput,
-			Cache:  row.DiscountCache,
-			Image:  row.DiscountImage,
-			Audio:  row.DiscountAudio,
-			Fixed:  row.DiscountFixed,
+		ratio := row.DiscountRatio
+		if ratio <= 0 {
+			ratio = 0
+		} else if ratio > 1 {
+			ratio = 1
 		}
+		models[row.ModelName] = Discounts{Ratio: ratio}
 	}
 
 	mu.Lock()
@@ -96,7 +96,7 @@ func ensureFresh() {
 	_ = Reload()
 }
 
-// GetDiscounts 返回客户在指定模型上的分项折扣。
+// GetDiscounts 返回客户在指定模型上的专属倍率。
 // 精确匹配优先，其次使用该客户的 "*" 通配配置，都没有则返回原价。
 func GetDiscounts(userId int, modelName string) Discounts {
 	if userId <= 0 {
@@ -118,7 +118,7 @@ func GetDiscounts(userId int, modelName string) Discounts {
 	return NeutralDiscounts()
 }
 
-// SetUserDiscounts 覆盖写入某客户的折扣配置并立即刷新缓存。
+// SetUserDiscounts 覆盖写入某客户的倍率配置并立即刷新缓存。
 func SetUserDiscounts(userId int, rows []model.UserModelDiscount) error {
 	if err := model.ReplaceUserModelDiscounts(userId, rows); err != nil {
 		return err
@@ -126,23 +126,7 @@ func SetUserDiscounts(userId int, rows []model.UserModelDiscount) error {
 	return Reload()
 }
 
-// ListUserDiscounts 返回某客户的原始折扣配置（含未生效项，供管理端编辑）。
+// ListUserDiscounts 返回某客户的原始倍率配置（含未生效项，供管理端编辑）。
 func ListUserDiscounts(userId int) ([]model.UserModelDiscount, error) {
 	return model.ListUserModelDiscounts(userId)
 }
-
-// Normalized 把零值结构体视为原价，避免调用方忘记赋值时误判为全免费。
-func (d Discounts) Normalized() Discounts {
-	if d.Input == 0 && d.Output == 0 && d.Cache == 0 && d.Image == 0 && d.Audio == 0 && d.Fixed == 0 {
-		return NeutralDiscounts()
-	}
-	return d
-}
-
-// EffectiveForModel 返回把折扣应用到给定「分项倍率」后的结果，便于前端/日志展示。
-func (d Discounts) ApplyInput(ratio float64) float64  { return ratio * d.Input }
-func (d Discounts) ApplyOutput(ratio float64) float64 { return ratio * d.Output }
-func (d Discounts) ApplyCache(ratio float64) float64  { return ratio * d.Cache }
-func (d Discounts) ApplyImage(ratio float64) float64  { return ratio * d.Image }
-func (d Discounts) ApplyAudio(ratio float64) float64  { return ratio * d.Audio }
-func (d Discounts) ApplyFixed(price float64) float64  { return price * d.Fixed }

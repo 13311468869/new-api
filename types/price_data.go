@@ -39,6 +39,11 @@ type PriceData struct {
 	Quota                 int // 按次计费的最终额度（MJ / Task）
 	QuotaToPreConsume     int // 按量计费的预消耗额度
 	GroupRatioInfo        GroupRatioInfo
+	// CustomerRatio 是客户专属倍率，作用于最终价格：1 原价、0.8 八折、0 免费。
+	// CustomerRatioSet 用于区分「未配置」与「配置为 0（免费）」：
+	// 零值结构体表示未配置，按原价计费，不会误判为免费。
+	CustomerRatio    float64
+	CustomerRatioSet bool
 }
 
 func (p *PriceData) AddOtherRatio(key string, ratio float64) {

@@ -55,22 +55,14 @@ func NewStreamScanner(reader io.Reader, maxBytes ...int) *bufio.Scanner {
 	return scanner
 }
 
-func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
-	if c == nil || c.Writer == nil || resp == nil {
+// copyUpstreamHeaders 把上游响应头通用全量转发给客户端。
+// 过滤规则与非流式路径一致（见 service.ShouldCopyUpstreamHeader）：逐跳头、
+// Content-Length、Content-Encoding 与本机 request-id 不转发，其余上游头全部保留。
+func copyUpstreamHeaders(c *gin.Context, resp *http.Response) {
+	if resp == nil {
 		return
 	}
-	// codex
-	for _, name := range []string{"X-Reasoning-Included", "X-Codex-Turn-State"} {
-		values := resp.Header.Values(name)
-		if !service.ShouldCopyUpstreamHeader(c, name, values) {
-			continue
-		}
-		for _, value := range values {
-			if value != "" {
-				c.Writer.Header().Add(name, value)
-			}
-		}
-	}
+	service.CopyUpstreamHeadersToClient(c, resp.Header)
 }
 
 // StreamWriteBudget gives the writes of one stream a deadline of
@@ -190,7 +182,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	defer cleanup()
 
 	scanner.Split(bufio.ScanLines)
-	copyCodexSSEHeaders(c, resp)
+	copyUpstreamHeaders(c, resp)
 	SetEventStreamHeaders(c)
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)

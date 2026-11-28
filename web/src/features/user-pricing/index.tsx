@@ -99,14 +99,7 @@ function categoryOf(model: PricingModel): Exclude<Category, 'all'> {
 }
 
 function isNeutral(record: ModelDiscountRecord): boolean {
-  return (
-    record.discount_input >= 1 &&
-    record.discount_output >= 1 &&
-    record.discount_cache >= 1 &&
-    record.discount_image >= 1 &&
-    record.discount_audio >= 1 &&
-    record.discount_fixed >= 1
-  )
+  return (record.discount_ratio ?? 1) >= 1
 }
 
 /** 0.45 → 4.5折 */
@@ -115,18 +108,10 @@ function zheLabel(rate: number): string {
   return `${zhe}折`
 }
 
-/** 取一条配置里最深的分项折扣，用于「默认折扣」提示 */
+/** 取该条配置的客户倍率，用于「默认折扣」提示 */
 function lowestRate(record: ModelDiscountRecord): number {
-  const rates = [
-    record.discount_input,
-    record.discount_output,
-    record.discount_cache,
-    record.discount_image,
-    record.discount_audio,
-    record.discount_fixed,
-  ].filter((r) => Number.isFinite(r) && r < 1)
-  if (rates.length === 0) return 1
-  return Math.min(...rates)
+  const rate = Number(record.discount_ratio)
+  return Number.isFinite(rate) && rate < 1 ? rate : 1
 }
 
 function money(value: number | undefined): string {
@@ -195,75 +180,59 @@ function buildRatioPrices(
   record: ModelDiscountRecord,
   groupRatio: number
 ): PriceSet {
+  const ratio = record.discount_ratio ?? 1
   if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
     return {
-      fixed: scaled(model.model_price ?? 0, groupRatio, record.discount_fixed),
+      fixed: scaled(model.model_price ?? 0, groupRatio, ratio),
     }
   }
 
   const inputUnit = (model.model_ratio ?? 0) * 2 * groupRatio
   const inputItem: PriceItem = {
     original: inputUnit,
-    discounted: inputUnit * record.discount_input,
-    rate: record.discount_input,
+    discounted: inputUnit * ratio,
+    rate: ratio,
   }
   const prices: PriceSet = { input: inputItem }
 
   if (Number.isFinite(model.completion_ratio)) {
-    const ratio = Number(model.completion_ratio)
+    const cr = Number(model.completion_ratio)
     prices.output = {
-      original: inputUnit * ratio,
-      discounted:
-        inputUnit * record.discount_input * ratio * record.discount_output,
-      rate: record.discount_output,
+      original: inputUnit * cr,
+      discounted: inputUnit * ratio * cr,
+      rate: ratio,
     }
   }
 
   if (model.cache_ratio != null) {
     prices.cache = {
       original: inputUnit * Number(model.cache_ratio),
-      discounted:
-        inputUnit *
-        record.discount_input *
-        Number(model.cache_ratio) *
-        record.discount_cache,
-      rate: record.discount_cache,
+      discounted: inputUnit * ratio * Number(model.cache_ratio),
+      rate: ratio,
     }
   }
 
   if (model.create_cache_ratio != null) {
     prices.cacheCreate = {
       original: inputUnit * Number(model.create_cache_ratio),
-      discounted:
-        inputUnit *
-        record.discount_input *
-        Number(model.create_cache_ratio) *
-        record.discount_cache,
-      rate: record.discount_cache,
+      discounted: inputUnit * ratio * Number(model.create_cache_ratio),
+      rate: ratio,
     }
   }
 
   if (model.image_ratio != null) {
     prices.image = {
       original: inputUnit * Number(model.image_ratio),
-      discounted:
-        inputUnit *
-        record.discount_input *
-        Number(model.image_ratio) *
-        record.discount_image,
-      rate: record.discount_image,
+      discounted: inputUnit * ratio * Number(model.image_ratio),
+      rate: ratio,
     }
   }
 
   if (model.audio_ratio != null) {
     prices.audio = {
       original: inputUnit * Number(model.audio_ratio),
-      discounted:
-        inputUnit *
-        record.discount_input *
-        Number(model.audio_ratio) *
-        record.discount_audio,
-      rate: record.discount_audio,
+      discounted: inputUnit * ratio * Number(model.audio_ratio),
+      rate: ratio,
     }
   }
 
@@ -276,59 +245,61 @@ function buildTierPrices(
   record: ModelDiscountRecord,
   groupRatio: number
 ): PriceSet {
+  const ratio = record.discount_ratio ?? 1
   if (tier.billingUnit === 'request') {
     const fixed = finiteNumber(tier.fixedPrice) ?? 0
-    return { fixed: scaled(fixed, groupRatio, record.discount_fixed) }
+    return { fixed: scaled(fixed, groupRatio, ratio) }
   }
 
   const input = finiteNumber(tier.inputPrice)
   const prices: PriceSet = {}
   if (input != null)
-    prices.input = scaled(input, groupRatio, record.discount_input)
+    prices.input = scaled(input, groupRatio, ratio)
 
   const output = finiteNumber(tier.outputPrice)
   if (output != null) {
-    prices.output = scaled(output, groupRatio, record.discount_output)
+    prices.output = scaled(output, groupRatio, ratio)
   }
 
   const cacheRead = finiteNumber(tier.cacheReadPrice)
   if (cacheRead != null) {
-    prices.cache = scaled(cacheRead, groupRatio, record.discount_cache)
+    prices.cache = scaled(cacheRead, groupRatio, ratio)
   }
 
   const cacheCreate = finiteNumber(tier.cacheCreatePrice)
   if (cacheCreate != null) {
-    prices.cacheCreate = scaled(cacheCreate, groupRatio, record.discount_cache)
+    prices.cacheCreate = scaled(cacheCreate, groupRatio, ratio)
   }
 
   const image = finiteNumber(tier.imagePrice)
   if (image != null)
-    prices.image = scaled(image, groupRatio, record.discount_image)
+    prices.image = scaled(image, groupRatio, ratio)
 
   const audio = finiteNumber(tier.audioInputPrice)
   if (audio != null)
-    prices.audio = scaled(audio, groupRatio, record.discount_audio)
+    prices.audio = scaled(audio, groupRatio, ratio)
 
   return prices
 }
 
-/** 任务计费模型（视频/图片生成）：按「秒」等用量字段计价，折扣走「按次」项 */
+/** 任务计费模型（视频/图片生成）：按「秒」等用量字段计价，客户倍率统一作用 */
 function buildTaskTierPrices(
   tier: ParsedTaskTier,
   schema: BillingUsageSchema,
   record: ModelDiscountRecord,
   groupRatio: number
 ): PriceSet {
+  const ratio = record.discount_ratio ?? 1
   const prices: PriceSet = {}
   for (const [field, definition] of getTaskNumberFields(schema)) {
     if (definition.unit !== 'second') continue
     const value = finiteNumber(tier.unitPrices[field])
     if (value == null || value < 0) continue
-    prices.second = scaled(value, groupRatio, record.discount_fixed)
+    prices.second = scaled(value, groupRatio, ratio)
     break
   }
   if (tier.constant > 0) {
-    prices.fixed = scaled(tier.constant, groupRatio, record.discount_fixed)
+    prices.fixed = scaled(tier.constant, groupRatio, ratio)
   }
   return prices
 }
