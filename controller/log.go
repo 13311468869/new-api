@@ -20,18 +20,20 @@ func logFilterFromQuery(c *gin.Context, admin bool) model.LogFilter {
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 	filter := model.LogFilter{
-		Type:              logType,
-		StartTimestamp:    startTimestamp,
-		EndTimestamp:      endTimestamp,
-		ModelName:         c.Query("model_name"),
-		TokenName:         c.Query("token_name"),
-		Group:             c.Query("group"),
-		RequestId:         c.Query("request_id"),
-		UpstreamRequestId: c.Query("upstream_request_id"),
+		Type:           logType,
+		StartTimestamp: startTimestamp,
+		EndTimestamp:   endTimestamp,
+		ModelName:      c.Query("model_name"),
+		TokenName:      c.Query("token_name"),
+		Group:          c.Query("group"),
+		RequestId:      c.Query("request_id"),
 	}
 	if admin {
 		filter.Username = c.Query("username")
 		filter.Channel, _ = strconv.Atoi(c.Query("channel"))
+		// The upstream request id is an operator-only diagnostic, so it is
+		// neither displayed nor searchable for ordinary users.
+		filter.UpstreamRequestId = c.Query("upstream_request_id")
 	}
 	return filter
 }
@@ -83,7 +85,7 @@ func GetUserLogs(c *gin.Context) {
 		}
 		filter.StartTimestamp = startTimestamp
 	}
-	logs, total, err := model.GetUserLogs(c.GetInt("id"), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	logs, total, err := model.GetUserLogsForRole(c.GetInt("id"), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), c.GetInt("role"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -140,7 +142,12 @@ func exportLogs(c *gin.Context, all bool) {
 	c.Status(http.StatusOK)
 
 	count := 0
+	role := c.GetInt("role")
+	keepUpstreamRequestId := all || role >= common.RoleAdminUser
 	writeLog := func(log *model.Log) error {
+		if !keepUpstreamRequestId {
+			log.UpstreamRequestId = ""
+		}
 		line, err := common.Marshal(log)
 		if err != nil {
 			return err

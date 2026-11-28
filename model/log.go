@@ -113,8 +113,20 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 }
 
 func formatUserLogs(logs []*Log, startIdx int) {
+	formatUserLogsForRole(logs, startIdx, common.RoleCommonUser)
+}
+
+// formatUserLogsForRole formats logs for a caller viewing their own records.
+// The upstream request id is an operator-only diagnostic: administrators and
+// root keep it, ordinary users must never see it, and the field is dropped
+// rather than merely hidden in the UI.
+func formatUserLogsForRole(logs []*Log, startIdx int, role int) {
+	keepUpstreamRequestId := role >= common.RoleAdminUser
 	for i := range logs {
 		logs[i].ChannelName = ""
+		if !keepUpstreamRequestId {
+			logs[i].UpstreamRequestId = ""
+		}
 		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityUser)
 	}
 	assignDisplayLogIds(logs, startIdx)
@@ -594,6 +606,12 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 const logSearchCountLimit = 10000
 
 func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*Log, total int64, err error) {
+	return GetUserLogsForRole(userId, filter, startIdx, num, common.RoleCommonUser)
+}
+
+// GetUserLogsForRole reads the caller's own logs and formats them for the
+// caller's role: only administrators keep the upstream request id.
+func GetUserLogsForRole(userId int, filter LogFilter, startIdx int, num int, role int) (logs []*Log, total int64, err error) {
 	tx, err := filter.apply(LOG_DB.Where("logs.user_id = ?", userId))
 	if err != nil {
 		return nil, 0, err
@@ -613,7 +631,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 		return nil, 0, common.NewMessage("Failed to query logs")
 	}
 
-	formatUserLogs(logs, startIdx)
+	formatUserLogsForRole(logs, startIdx, role)
 	return logs, total, err
 }
 
