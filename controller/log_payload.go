@@ -13,8 +13,12 @@ import (
 const maxRequestPayloadsPerQuery = 5
 
 // GetLogRequestPayload 按 request_id 返回对应的客户请求报文，用于日志详情联动。
-// 报文只保留最近 24 小时；普通用户只能看到自己发起的请求，管理员可查任意用户。
+// 报文只保留最近 24 小时；仅管理员可查询，普通用户一律拒绝。
 func GetLogRequestPayload(c *gin.Context) {
+	if c.GetInt("role") < common.RoleAdminUser {
+		common.ApiErrorMsg(c, "仅管理员可查看请求报文")
+		return
+	}
 	requestId := strings.TrimSpace(c.Query("request_id"))
 	if requestId == "" {
 		common.ApiErrorMsg(c, "request_id is required")
@@ -27,17 +31,6 @@ func GetLogRequestPayload(c *gin.Context) {
 	}
 	if len(rows) > maxRequestPayloadsPerQuery {
 		rows = rows[:maxRequestPayloadsPerQuery]
-	}
-
-	if c.GetInt("role") < common.RoleAdminUser {
-		selfId := c.GetInt("id")
-		visible := make([]model.RelayRequestPayload, 0, len(rows))
-		for _, row := range rows {
-			if row.UserId == selfId {
-				visible = append(visible, row)
-			}
-		}
-		rows = visible
 	}
 
 	if rows == nil {
