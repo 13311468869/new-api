@@ -192,7 +192,7 @@ func GetLogByKey(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgTokenInvalid)
 		return
 	}
-	logs, err := model.GetLogByTokenId(tokenId)
+	logs, err := model.GetLogByTokenIdForRole(tokenId, c.GetInt("role"))
 	if err != nil {
 		c.JSON(200, gin.H{
 			"success": false,

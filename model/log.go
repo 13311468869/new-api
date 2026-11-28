@@ -149,12 +149,18 @@ func FormatRootLogs(logs []*Log) {
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
+	return GetLogByTokenIdForRole(tokenId, common.RoleCommonUser)
+}
+
+// GetLogByTokenIdForRole reads the recent logs of one token and formats them
+// for the caller's role, so only administrators keep the upstream request id.
+func GetLogByTokenIdForRole(tokenId int, role int) (logs []*Log, err error) {
 	order := "id desc"
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		order = clickHouseLogOrder("")
 	}
 	err = LOG_DB.Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
-	formatUserLogs(logs, 0)
+	formatUserLogsForRole(logs, 0, role)
 	return logs, err
 }
 
