@@ -189,7 +189,9 @@ export function ChannelMargin() {
 
   return (
     <Main>
-      <div className='mx-auto w-full max-w-6xl px-4 py-6'>
+      {/* Main 自带 overflow-hidden，页面必须在内部提供滚动容器，否则内容超出后滚轮无效 */}
+      <div className='min-h-0 flex-1 overflow-y-auto px-4 py-6'>
+        <div className='mx-auto w-full max-w-6xl'>
         <div className='mb-4 flex flex-wrap items-center justify-between gap-3'>
           <div>
             <h1 className='text-xl font-semibold'>{t('渠道毛利报表')}</h1>
@@ -508,6 +510,7 @@ export function ChannelMargin() {
               </button>
             </div>
           </div>
+        </div>
         </div>
       </div>
     </Main>
