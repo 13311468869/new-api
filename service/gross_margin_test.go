@@ -50,3 +50,26 @@ func TestComputeCostQuota(t *testing.T) {
 		t.Fatalf("QuotaPerUnit 期望 500000，实际 %v，毛利换算会整体失真", common.QuotaPerUnit)
 	}
 }
+
+// 表达式计费模型没有 ModelRatio，必须能从 billing_expr 里读出官方单价，才能按折扣算进价。
+func TestParseExprUnitPrices(t *testing.T) {
+	in, out, ok := parseExprUnitPrices(`tier("base", p * 13 + c * 68 + cr * 1.3)`)
+	if !ok || in != 13 || out != 68 {
+		t.Fatalf("kimi 表达式期望 (13,68)，实际 (%v,%v) ok=%v", in, out, ok)
+	}
+
+	// 图片/视频表达式用任务计量变量，没有 token 单价，不能瞎算。
+	if _, _, ok := parseExprUnitPrices(`tier("image", u("images_above_1_5k") * 0.12)`); ok {
+		t.Fatal("图片表达式不应解析出 token 单价")
+	}
+
+	// 只有输入单价、没有输出单价，也不能算。
+	if _, _, ok := parseExprUnitPrices(`tier("base", p * 1)`); ok {
+		t.Fatal("缺少输出单价时不应给出结果")
+	}
+
+	// cr 不能被误当成 c。
+	if _, _, ok := parseExprUnitPrices(`tier("base", p * 1 + cr * 2)`); ok {
+		t.Fatal("cr 系数不应被当成输出单价")
+	}
+}

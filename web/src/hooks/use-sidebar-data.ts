@@ -146,6 +146,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           {
+            // 渠道 × 模型进价与毛利报表（扩展）
+            title: t('渠道毛利'),
+            url: '/channel-margin',
+            icon: Activity,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
             title: t('Models'),
             url: '/models/metadata',
             icon: Box,

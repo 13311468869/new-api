@@ -2,12 +2,37 @@ package service
 
 import (
 	"math"
+	"regexp"
 	"sort"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
+
+var (
+	reExprInputPrice  = regexp.MustCompile(`(?:^|[^A-Za-z_])p\s*\*\s*([0-9]+(?:\.[0-9]+)?)`)
+	reExprOutputPrice = regexp.MustCompile(`(?:^|[^A-Za-z_])c\s*\*\s*([0-9]+(?:\.[0-9]+)?)`)
+)
+
+// parseExprUnitPrices 从 tiered_expr 表达式里解析 p/c 的单价（$/1M tokens）。
+// 例：tier("base", p * 13 + c * 68 + cr * 1.3) → (13, 68)。
+// 这样即使模型没有配置 ModelRatio，也能按「官方价 × 折扣」算进价。
+func parseExprUnitPrices(expr string) (float64, float64, bool) {
+	inMatch := reExprInputPrice.FindStringSubmatch(expr)
+	outMatch := reExprOutputPrice.FindStringSubmatch(expr)
+	if inMatch == nil || outMatch == nil {
+		return 0, 0, false
+	}
+	inPrice, errIn := strconv.ParseFloat(inMatch[1], 64)
+	outPrice, errOut := strconv.ParseFloat(outMatch[1], 64)
+	if errIn != nil || errOut != nil || inPrice <= 0 || outPrice <= 0 {
+		return 0, 0, false
+	}
+	return inPrice, outPrice, true
+}
 
 // GrossMarginRow 是「渠道 × 模型」维度的毛利明细。
 type GrossMarginRow struct {
@@ -121,6 +146,17 @@ func GetGrossMarginReport(start, end int64, channelId int) (*GrossMarginReport, 
 			modelRatio, hasModelRatio, _ := ratio_setting.GetModelRatio(agg.ModelName)
 			completionRatio := ratio_setting.GetCompletionRatio(agg.ModelName)
 			costQuota, computed := ComputeCostQuota(costCfg, modelRatio, completionRatio, hasModelRatio, agg.PromptTokens, agg.CompletionTokens)
+			// 表达式计费的模型（如 kimi-k3.1-pro）没有 ModelRatio，退回到从
+			// billing_expr 里解析 p/c 单价，仍按「官方价 × 进价折扣」计算。
+			if !computed && costCfg.CostMode == model.ChannelCostModeRatio {
+				if expr, ok := billing_setting.GetBillingExpr(agg.ModelName); ok {
+					if inPrice, outPrice, parsed := parseExprUnitPrices(expr); parsed {
+						value := (float64(agg.PromptTokens)*inPrice + float64(agg.CompletionTokens)*outPrice) * common.QuotaPerUnit / 1e6 * costCfg.CostRatio
+						costQuota = int64(math.Round(value))
+						computed = true
+					}
+				}
+			}
 			if computed {
 				row.CostQuota = costQuota
 				row.GrossQuota = row.RevenueQuota - row.CostQuota
