@@ -102,15 +102,16 @@ func DeleteChannelModelCost(channelId int, modelName string) error {
 }
 
 // GetChannelModelCostFor 精确模型优先，其次回退到该渠道的 * 通配配置。
+// 用 Find + RowsAffected 而不是 First，避免每次查不到都往日志里写 record not found。
 func GetChannelModelCostFor(channelId int, modelName string) (*ChannelModelCost, bool) {
 	var exact ChannelModelCost
 	if err := DB.Where("channel_id = ? AND model_name = ?", channelId, modelName).
-		First(&exact).Error; err == nil {
+		Limit(1).Find(&exact).Error; err == nil && exact.Id > 0 {
 		return &exact, true
 	}
 	var wildcard ChannelModelCost
 	if err := DB.Where("channel_id = ? AND model_name = ?", channelId, ChannelCostWildcard).
-		First(&wildcard).Error; err == nil {
+		Limit(1).Find(&wildcard).Error; err == nil && wildcard.Id > 0 {
 		return &wildcard, true
 	}
 	return nil, false

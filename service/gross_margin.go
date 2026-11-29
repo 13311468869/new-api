@@ -28,14 +28,15 @@ type GrossMarginRow struct {
 }
 
 type GrossMarginReport struct {
-	Start             int64            `json:"start"`
-	End               int64            `json:"end"`
-	Items             []GrossMarginRow `json:"items"`
-	TotalRevenueQuota int64            `json:"total_revenue_quota"`
-	TotalCostQuota    int64            `json:"total_cost_quota"`
-	TotalGrossQuota   int64            `json:"total_gross_quota"`
-	TotalMarginRate   float64          `json:"total_margin_rate"`
-	UncoveredModels   []string         `json:"uncovered_models"`
+	Start               int64            `json:"start"`
+	End                 int64            `json:"end"`
+	Items               []GrossMarginRow `json:"items"`
+	TotalRevenueQuota   int64            `json:"total_revenue_quota"`
+	CoveredRevenueQuota int64            `json:"covered_revenue_quota"`
+	TotalCostQuota      int64            `json:"total_cost_quota"`
+	TotalGrossQuota     int64            `json:"total_gross_quota"`
+	TotalMarginRate     float64          `json:"total_margin_rate"`
+	UncoveredModels     []string         `json:"uncovered_models"`
 }
 
 // ComputeCostQuota 计算一条聚合记录的上游成本（quota 单位）。
@@ -135,10 +136,14 @@ func GetGrossMarginReport(start, end int64, channelId int) (*GrossMarginReport, 
 		report.TotalRevenueQuota += row.RevenueQuota
 		report.TotalCostQuota += row.CostQuota
 		report.TotalGrossQuota += row.GrossQuota
+		if row.HasCost {
+			report.CoveredRevenueQuota += row.RevenueQuota
+		}
 		report.Items = append(report.Items, row)
 	}
-	if report.TotalRevenueQuota > 0 {
-		report.TotalMarginRate = float64(report.TotalGrossQuota) / float64(report.TotalRevenueQuota)
+	// 毛利率只在配了成本的范围内有意义，否则未覆盖的模型会把分母撑大。
+	if report.CoveredRevenueQuota > 0 {
+		report.TotalMarginRate = float64(report.TotalGrossQuota) / float64(report.CoveredRevenueQuota)
 	}
 	sort.Slice(report.Items, func(i, j int) bool {
 		if report.Items[i].RevenueQuota != report.Items[j].RevenueQuota {
