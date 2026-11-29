@@ -25,7 +25,7 @@ func TestGetGrossMarginReportAggregates(t *testing.T) {
 		}
 		model.DB = previous
 	})
-	if err := db.AutoMigrate(&model.Log{}, &model.ChannelModelCost{}); err != nil {
+	if err := db.AutoMigrate(&model.Log{}, &model.ChannelModelCost{}, &model.UserModelDiscount{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
 	if err := db.Exec("CREATE TABLE channels (id bigint, name varchar(191))").Error; err != nil {
@@ -114,5 +114,68 @@ func TestGetGrossMarginReportAggregates(t *testing.T) {
 	expectedRate := 885.0 / 1151.0
 	if diff := report.TotalMarginRate - expectedRate; diff > 1e-9 || diff < -1e-9 {
 		t.Fatalf("毛利率期望 %f，实际 %f", expectedRate, report.TotalMarginRate)
+	}
+}
+
+// 缓存命中的请求 quota 会远低于 token 全价，成本必须随实收同步缩小，
+// 否则会把赚钱的渠道算成亏损。这里用同一模型两个用户验证反推口径。
+func TestGrossMarginRatioUsesRevenueAndDiscount(t *testing.T) {
+	path := t.TempDir() + "/margin_ratio.db"
+	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开 sqlite 失败: %v", err)
+	}
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		model.DB = previous
+	})
+	if err := db.AutoMigrate(&model.Log{}, &model.ChannelModelCost{}, &model.UserModelDiscount{}); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	if err := db.Exec("CREATE TABLE channels (id bigint, name varchar(191))").Error; err != nil {
+		t.Fatalf("建渠道表失败: %v", err)
+	}
+	if err := db.Exec("INSERT INTO channels (id, name) VALUES (2, 'xmrc')").Error; err != nil {
+		t.Fatalf("插入渠道失败: %v", err)
+	}
+
+	now := time.Now().Unix()
+	// user 1 无折扣：原价 400，因缓存命中实收只有 40。
+	// user 3 五折：原价 400，实收 200。
+	logs := []model.Log{
+		{ChannelId: 2, ModelName: "m2", UserId: 1, CreatedAt: now - 30, Type: model.LogTypeConsume, PromptTokens: 4000, CompletionTokens: 100, Quota: 40},
+		{ChannelId: 2, ModelName: "m2", UserId: 3, CreatedAt: now - 20, Type: model.LogTypeConsume, PromptTokens: 4000, CompletionTokens: 100, Quota: 200},
+	}
+	if err := db.Create(&logs).Error; err != nil {
+		t.Fatalf("插入日志失败: %v", err)
+	}
+	if err := db.Create(&model.UserModelDiscount{UserId: 3, ModelName: "m2", DiscountRatio: 0.5, Enabled: true}).Error; err != nil {
+		t.Fatalf("插入折扣失败: %v", err)
+	}
+	if err := db.Create(&model.ChannelModelCost{ChannelId: 2, ModelName: "m2", CostMode: model.ChannelCostModeRatio, CostRatio: 0.45}).Error; err != nil {
+		t.Fatalf("插入成本失败: %v", err)
+	}
+
+	report, err := GetGrossMarginReport(now-3600, now+10, 0)
+	if err != nil {
+		t.Fatalf("生成报表失败: %v", err)
+	}
+	if len(report.Items) != 1 {
+		t.Fatalf("期望 1 行，实际 %d", len(report.Items))
+	}
+	row := report.Items[0]
+	if row.RevenueQuota != 240 {
+		t.Fatalf("收入期望 240，实际 %d", row.RevenueQuota)
+	}
+	// user1: 40×0.45=18；user3: 200/0.5×0.45=180；合计 198。
+	if row.CostQuota != 198 {
+		t.Fatalf("成本期望 198，实际 %d", row.CostQuota)
+	}
+	if row.GrossQuota != 42 || !row.HasCost {
+		t.Fatalf("毛利期望 42，实际 %d has_cost=%v", row.GrossQuota, row.HasCost)
 	}
 }
