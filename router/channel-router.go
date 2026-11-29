@@ -51,6 +51,11 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 
 	for _, route := range channelPermissionRoutes {
 		handlePermissionRoute(channelRoute, route.method, route.path, route.permission, route.handler)
+		// 前端部分调用不带尾斜杠（GET /api/channel），gin 未开启尾斜杠重定向，
+		// 这里为根路径额外注册一份无斜杠别名，避免 404。
+		if route.path == "/" {
+			handlePermissionRoute(channelRoute, route.method, "", route.permission, route.handler)
+		}
 	}
 
 	// 渠道 × 模型进价配置与毛利报表（只读聚合，不影响转发链路）。
