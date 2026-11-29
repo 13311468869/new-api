@@ -1,0 +1,154 @@
+package service
+
+import (
+	"math"
+	"sort"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+)
+
+// GrossMarginRow 是「渠道 × 模型」维度的毛利明细。
+type GrossMarginRow struct {
+	ChannelId        int     `json:"channel_id"`
+	ChannelName      string  `json:"channel_name"`
+	ModelName        string  `json:"model_name"`
+	Requests         int64   `json:"requests"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	RevenueQuota     int64   `json:"revenue_quota"`
+	CostQuota        int64   `json:"cost_quota"`
+	GrossQuota       int64   `json:"gross_quota"`
+	MarginRate       float64 `json:"margin_rate"`
+	HasCost          bool    `json:"has_cost"`
+	CostMode         string  `json:"cost_mode"`
+	CostRatio        float64 `json:"cost_ratio"`
+	CostRemark       string  `json:"cost_remark"`
+}
+
+type GrossMarginReport struct {
+	Start             int64            `json:"start"`
+	End               int64            `json:"end"`
+	Items             []GrossMarginRow `json:"items"`
+	TotalRevenueQuota int64            `json:"total_revenue_quota"`
+	TotalCostQuota    int64            `json:"total_cost_quota"`
+	TotalGrossQuota   int64            `json:"total_gross_quota"`
+	TotalMarginRate   float64          `json:"total_margin_rate"`
+	UncoveredModels   []string         `json:"uncovered_models"`
+}
+
+// ComputeCostQuota 计算一条聚合记录的上游成本（quota 单位）。
+// ratio 模式：成本 = 官方基准配额 × 进价折扣；基准配额 = (p*mr + c*mr*cr) × QuotaPerUnit / 1e6。
+// price 模式：成本 = (p*输入单价 + c*输出单价) × QuotaPerUnit / 1e6，单价单位 $/1M tokens。
+// 两种模式都只依赖 token 数与配置，不受客户折扣、时段倍率影响，口径稳定可解释。
+func ComputeCostQuota(cost *model.ChannelModelCost, modelRatio, completionRatio float64, hasModelRatio bool, promptTokens, completionTokens int64) (int64, bool) {
+	if cost == nil {
+		return 0, false
+	}
+	switch cost.CostMode {
+	case model.ChannelCostModePrice:
+		value := (float64(promptTokens)*cost.InputPrice + float64(completionTokens)*cost.OutputPrice) * common.QuotaPerUnit / 1e6
+		if value < 0 {
+			return 0, false
+		}
+		return int64(math.Round(value)), true
+	case model.ChannelCostModeRatio:
+		if !hasModelRatio || modelRatio <= 0 {
+			return 0, false
+		}
+		base := (float64(promptTokens)*modelRatio + float64(completionTokens)*modelRatio*completionRatio) * common.QuotaPerUnit / 1e6
+		value := base * cost.CostRatio
+		if value < 0 {
+			return 0, false
+		}
+		return int64(math.Round(value)), true
+	default:
+		return 0, false
+	}
+}
+
+type logCostAgg struct {
+	ChannelId        int    `json:"channel_id"`
+	ModelName        string `json:"model_name"`
+	Requests         int64  `json:"requests"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	RevenueQuota     int64  `json:"revenue_quota"`
+}
+
+// GetGrossMarginReport 只读聚合消费日志，不触碰 relay 计费链路。
+func GetGrossMarginReport(start, end int64, channelId int) (*GrossMarginReport, error) {
+	var aggs []logCostAgg
+	query := model.DB.Model(&model.Log{}).
+		Select("channel_id, model_name, COUNT(*) as requests, SUM(prompt_tokens) as prompt_tokens, SUM(completion_tokens) as completion_tokens, SUM(quota) as revenue_quota").
+		Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, start, end)
+	if channelId > 0 {
+		query = query.Where("channel_id = ?", channelId)
+	}
+	if err := query.Group("channel_id, model_name").Scan(&aggs).Error; err != nil {
+		return nil, err
+	}
+
+	var channelRows []struct {
+		Id   int
+		Name string
+	}
+	_ = model.DB.Table("channels").Select("id, name").Scan(&channelRows).Error
+	channelNames := make(map[int]string, len(channelRows))
+	for _, row := range channelRows {
+		channelNames[row.Id] = row.Name
+	}
+
+	report := &GrossMarginReport{Start: start, End: end}
+	uncovered := make(map[string]bool)
+	for _, agg := range aggs {
+		row := GrossMarginRow{
+			ChannelId:        agg.ChannelId,
+			ChannelName:      channelNames[agg.ChannelId],
+			ModelName:        agg.ModelName,
+			Requests:         agg.Requests,
+			PromptTokens:     agg.PromptTokens,
+			CompletionTokens: agg.CompletionTokens,
+			RevenueQuota:     agg.RevenueQuota,
+		}
+		costCfg, ok := model.GetChannelModelCostFor(agg.ChannelId, agg.ModelName)
+		if ok {
+			row.CostMode = costCfg.CostMode
+			row.CostRatio = costCfg.CostRatio
+			row.CostRemark = costCfg.Remark
+			modelRatio, hasModelRatio, _ := ratio_setting.GetModelRatio(agg.ModelName)
+			completionRatio := ratio_setting.GetCompletionRatio(agg.ModelName)
+			costQuota, computed := ComputeCostQuota(costCfg, modelRatio, completionRatio, hasModelRatio, agg.PromptTokens, agg.CompletionTokens)
+			if computed {
+				row.CostQuota = costQuota
+				row.GrossQuota = row.RevenueQuota - row.CostQuota
+				if row.RevenueQuota > 0 {
+					row.MarginRate = float64(row.GrossQuota) / float64(row.RevenueQuota)
+				}
+				row.HasCost = true
+			}
+		}
+		if !row.HasCost {
+			uncovered[agg.ModelName] = true
+		}
+		report.TotalRevenueQuota += row.RevenueQuota
+		report.TotalCostQuota += row.CostQuota
+		report.TotalGrossQuota += row.GrossQuota
+		report.Items = append(report.Items, row)
+	}
+	if report.TotalRevenueQuota > 0 {
+		report.TotalMarginRate = float64(report.TotalGrossQuota) / float64(report.TotalRevenueQuota)
+	}
+	sort.Slice(report.Items, func(i, j int) bool {
+		if report.Items[i].RevenueQuota != report.Items[j].RevenueQuota {
+			return report.Items[i].RevenueQuota > report.Items[j].RevenueQuota
+		}
+		return report.Items[i].ModelName < report.Items[j].ModelName
+	})
+	for name := range uncovered {
+		report.UncoveredModels = append(report.UncoveredModels, name)
+	}
+	sort.Strings(report.UncoveredModels)
+	return report, nil
+}

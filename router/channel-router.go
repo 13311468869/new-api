@@ -52,6 +52,14 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	for _, route := range channelPermissionRoutes {
 		handlePermissionRoute(channelRoute, route.method, route.path, route.permission, route.handler)
 	}
+
+	// 渠道 × 模型进价配置与毛利报表（只读聚合，不影响转发链路）。
+	costRoute := apiRouter.Group("/channel_cost")
+	costRoute.Use(middleware.AdminAuth())
+	costRoute.GET("", controller.GetChannelModelCosts)
+	costRoute.POST("", controller.UpsertChannelModelCost)
+	costRoute.DELETE("", controller.DeleteChannelModelCost)
+	costRoute.GET("/report", controller.GetGrossMarginReport)
 }
 
 var channelPermissionRoutes = []permissionRoute{
