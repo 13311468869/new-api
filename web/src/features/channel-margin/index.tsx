@@ -20,6 +20,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Main } from '@/components/layout'
+import { Combobox } from '@/components/ui/combobox'
+import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 
 import {
   deleteChannelCost,
@@ -43,8 +45,10 @@ function percent(v: number): string {
 
 export function ChannelMargin() {
   const { t } = useTranslation()
+  const { models } = usePricingData()
 
   const [days, setDays] = useState(7)
+  const [filterChannel, setFilterChannel] = useState('')
   const [report, setReport] = useState<GrossMarginReport | null>(null)
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState('')
@@ -66,11 +70,19 @@ export function ChannelMargin() {
   const [saving, setSaving] = useState(false)
   const [formMessage, setFormMessage] = useState('')
 
-  async function loadReport() {
+  async function loadReport(
+    currentDays: number = days,
+    channel: string = filterChannel
+  ) {
     setReportLoading(true)
     setReportError('')
     try {
-      setReport(await getGrossMarginReport(days))
+      setReport(
+        await getGrossMarginReport(
+          currentDays,
+          channel ? Number(channel) : undefined
+        )
+      )
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -91,6 +103,10 @@ export function ChannelMargin() {
 
   useEffect(() => {
     void loadReport()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days, filterChannel])
+
+  useEffect(() => {
     void loadCosts()
     void getChannelOptions().then(setChannelOptions)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -101,6 +117,14 @@ export function ChannelMargin() {
     for (const c of channelOptions) map.set(c.id, c.name)
     return map
   }, [channelOptions])
+
+  const modelOptions = useMemo(
+    () =>
+      models
+        .map((m) => ({ value: m.model_name, label: m.model_name }))
+        .sort((a, b) => a.value.localeCompare(b.value)),
+    [models]
+  )
 
   async function handleSave() {
     const parsedChannel = Number(channelId)
@@ -175,7 +199,19 @@ export function ChannelMargin() {
               )}
             </p>
           </div>
-          <div className='flex items-center gap-2'>
+          <div className='flex flex-wrap items-center gap-2'>
+            <select
+              value={filterChannel}
+              onChange={(e) => setFilterChannel(e.target.value)}
+              className='bg-background rounded-md border px-2 py-1.5 text-sm'
+            >
+              <option value=''>{t('全部渠道')}</option>
+              {channelOptions.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.id} {c.name}
+                </option>
+              ))}
+            </select>
             {[7, 30, 90].map((d) => (
               <button
                 key={d}
@@ -234,8 +270,6 @@ export function ChannelMargin() {
                     <th className='px-3 py-2 text-left'>{t('渠道')}</th>
                     <th className='px-3 py-2 text-left'>{t('模型')}</th>
                     <th className='px-3 py-2 text-right'>{t('请求')}</th>
-                    <th className='px-3 py-2 text-right'>{t('输入 token')}</th>
-                    <th className='px-3 py-2 text-right'>{t('输出 token')}</th>
                     <th className='px-3 py-2 text-right'>{t('收入')}</th>
                     <th className='px-3 py-2 text-right'>{t('成本')}</th>
                     <th className='px-3 py-2 text-right'>{t('毛利')}</th>
@@ -253,12 +287,6 @@ export function ChannelMargin() {
                       </td>
                       <td className='px-3 py-2'>{row.model_name}</td>
                       <td className='px-3 py-2 text-right'>{row.requests}</td>
-                      <td className='px-3 py-2 text-right'>
-                        {row.prompt_tokens}
-                      </td>
-                      <td className='px-3 py-2 text-right'>
-                        {row.completion_tokens}
-                      </td>
                       <td className='px-3 py-2 text-right'>
                         {usd(row.revenue_quota)}
                       </td>
@@ -282,7 +310,7 @@ export function ChannelMargin() {
                   {report.items.length === 0 && (
                     <tr>
                       <td
-                        colSpan={9}
+                        colSpan={7}
                         className='text-muted-foreground py-10 text-center'
                       >
                         {t('这段时间没有消费记录')}
@@ -384,21 +412,32 @@ export function ChannelMargin() {
           </div>
           <div className='grid grid-cols-2 gap-3 md:grid-cols-4'>
             <label className='text-xs'>
-              <div className='text-muted-foreground mb-1'>{t('渠道 ID')}</div>
+              <div className='text-muted-foreground mb-1'>{t('渠道')}</div>
               <input
+                list='cm-channel-options'
                 value={channelId}
                 onChange={(e) => setChannelId(e.target.value)}
-                placeholder='3'
+                placeholder={t('选择或输入渠道 ID')}
                 className='bg-background w-full rounded-md border px-2 py-1.5 text-sm'
               />
+              <datalist id='cm-channel-options'>
+                {channelOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.id} {c.name}
+                  </option>
+                ))}
+              </datalist>
             </label>
             <label className='text-xs'>
               <div className='text-muted-foreground mb-1'>{t('模型名')}</div>
-              <input
+              <Combobox
+                options={modelOptions}
                 value={modelName}
-                onChange={(e) => setModelName(e.target.value)}
-                placeholder='kimi-k3.1-pro 或 *'
-                className='bg-background w-full rounded-md border px-2 py-1.5 text-sm'
+                onValueChange={(value) => setModelName(value ?? '')}
+                placeholder={t('选择或输入模型名，* 表示全部')}
+                searchPlaceholder={t('搜索模型')}
+                allowCustomValue
+                className='w-full'
               />
             </label>
             <label className='text-xs'>
