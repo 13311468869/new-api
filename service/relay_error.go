@@ -82,9 +82,36 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
+	writeRelayErrorLog(c, channelId, err, relayInfo)
+}
+
+// RecordRejectedRequestLog writes the error log of a request the gateway turned
+// down itself: no channel ran, so no per-channel error log exists. Quota and
+// auth rejections opt out of the per-channel log, yet the client still receives
+// the request id in the error message, so the row has to exist for that id to be
+// searchable on the usage log page. A request whose failure already wrote an
+// error log keeps that single row.
+func RecordRejectedRequestLog(c *gin.Context, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
+	if err == nil || !constant.ErrorLogEnabled {
+		return
+	}
+	if common.GetContextKeyBool(c, constant.ContextKeyRelayErrorLogWritten) {
+		return
+	}
+	channelId := 0
+	if relayInfo != nil && relayInfo.ChannelMeta != nil {
+		channelId = relayInfo.ChannelMeta.ChannelId
+	}
+	writeRelayErrorLog(c, channelId, err, relayInfo)
+}
+
+func writeRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
 	userId := c.GetInt("id")
 	tokenName := c.GetString("token_name")
 	modelName := c.GetString("original_model")
+	if modelName == "" && relayInfo != nil {
+		modelName = relayInfo.OriginModelName
+	}
 	tokenId := c.GetInt("token_id")
 	userGroup := c.GetString("group")
 	other := model.NewLogOther()
@@ -104,4 +131,5 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
 	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	common.SetContextKey(c, constant.ContextKeyRelayErrorLogWritten, true)
 }

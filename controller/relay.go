@@ -103,6 +103,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		if newAPIError != nil {
 			service.RecordRequestPolicyTermination(c, newAPIError)
+			// The error message carries this request id to the client, so the
+			// failure must leave a row the usage log page can find. Failures
+			// that already wrote a per-channel error log keep that one row.
+			service.RecordRejectedRequestLog(c, newAPIError, relayInfo)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			upstreamURLs := common.UpstreamAddresses(c)

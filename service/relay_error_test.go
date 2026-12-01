@@ -192,6 +192,79 @@ func TestUpstreamAddressesMaskOnlyConfiguredAddresses(t *testing.T) {
 	}
 }
 
+// A request the gateway turned down itself — a quota rejection in particular —
+// still hands its request id to the client, so the usage log page has to find a
+// row for that id. Failures that already wrote an error log keep one row.
+func TestRecordRejectedRequestLogMakesQuotaRejectionSearchable(t *testing.T) {
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	previousErrorLog := constant.ErrorLogEnabled
+
+	database, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := database.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	require.NoError(t, database.AutoMigrate(&model.User{}, &model.Channel{}, &model.Log{}))
+	model.DB, model.LOG_DB = database, database
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.RedisEnabled = false
+	constant.ErrorLogEnabled = true
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMainType, previousLogType)
+		constant.ErrorLogEnabled = previousErrorLog
+		require.NoError(t, sqlDB.Close())
+	})
+	require.NoError(t, database.Create(&model.User{Id: 1, Username: "admin", Group: "default"}).Error)
+
+	requestId := common.NewRequestId()
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set("id", 1)
+	c.Set("username", "admin")
+	c.Set("token_name", "customer-token")
+	c.Set("token_id", 11)
+	c.Set("original_model", "kimi-k3.1-pro")
+	c.Set("group", "default")
+	c.Set(common.RequestIdKey, requestId)
+	common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
+
+	quotaErr := types.NewErrorWithStatusCode(
+		errors.New("token quota is not enough, token remain quota: ¥0.073616, need quota: ¥0.095122"),
+		types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden,
+		types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+
+	RecordRejectedRequestLog(c, quotaErr, nil)
+	// The relay handler records once and then writes the response; a repeated
+	// call must not add a second row for the same request id.
+	RecordRejectedRequestLog(c, quotaErr, nil)
+
+	logs, total, err := model.GetAllLogs(model.LogFilter{RequestId: requestId}, 0, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total, "one failed request leaves exactly one error log")
+	assert.Equal(t, model.LogTypeError, logs[0].Type)
+	assert.Equal(t, "kimi-k3.1-pro", logs[0].ModelName)
+	assert.Equal(t, 1, logs[0].UserId)
+	assert.Equal(t, requestId, logs[0].RequestId)
+	assert.Contains(t, logs[0].Content, "token quota is not enough")
+
+	storedOther, err := common.StrToMap(logs[0].Other)
+	require.NoError(t, err)
+	assert.Equal(t, float64(http.StatusForbidden), storedOther["status_code"])
+	assert.Equal(t, "/v1/responses", storedOther["request_path"])
+
+	// A request whose failure already wrote a per-channel error log keeps that
+	// single row instead of gaining one more.
+	common.SetContextKey(c, constant.ContextKeyRelayErrorLogWritten, false)
+	apiErr := types.NewOpenAIError(errors.New("upstream failed"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway)
+	RecordRelayErrorLog(c, 3, apiErr, nil)
+	RecordRejectedRequestLog(c, apiErr, nil)
+	_, total, err = model.GetAllLogs(model.LogFilter{RequestId: requestId}, 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total, "the per-channel row is not duplicated")
+}
+
 func TestDecideRelayRetryReasons(t *testing.T) {
 	upstream := func(status int) *types.NewAPIError {
 		return types.NewOpenAIError(errors.New("upstream"), types.ErrorCodeBadResponseStatusCode, status)

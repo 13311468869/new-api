@@ -81,6 +81,11 @@ const (
 	// request's last consume log, which request plugin report hooks read.
 	ContextKeyConsumeLog ContextKey = "consume_log"
 
+	// ContextKeyRelayErrorLogWritten marks that the request's failure already
+	// produced an error log row, so the relay handler adds no second one for the
+	// same request when it writes the response.
+	ContextKeyRelayErrorLogWritten ContextKey = "relay_error_log_written"
+
 	// ContextKeyAuditLogged marks that the current request has already recorded
 	// a manage/operation audit log inside the handler. When set, the admin-audit
 	// fallback in authHelper (finishAdminAudit) skips its record to avoid
