@@ -50,6 +50,8 @@ import { ServerLogFiles } from './server-log-files'
 
 const logSettingsSchema = z.object({
   LogConsumeEnabled: z.boolean(),
+  PayloadCaptureEnabled: z.boolean(),
+  PayloadCaptureChannels: z.string().max(255),
   log_setting: z.object({
     user_export_enabled: z.boolean(),
     max_range_days: z.number().int().min(1),
@@ -64,6 +66,8 @@ type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
 type LogSettingsSectionProps = {
   defaultValues: {
     LogConsumeEnabled: boolean
+    PayloadCaptureEnabled: boolean
+    PayloadCaptureChannels: string
     'log_setting.user_export_enabled': boolean
     'log_setting.max_range_days': number
     'system_task_setting.retention_days': number
@@ -74,11 +78,14 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
   const recordingTitleId = useId()
+  const payloadTitleId = useId()
   const searchTitleId = useId()
   const taskHistoryTitleId = useId()
   const formDefaults = useMemo<LogSettingsFormValues>(
     () => ({
       LogConsumeEnabled: props.defaultValues.LogConsumeEnabled,
+      PayloadCaptureEnabled: props.defaultValues.PayloadCaptureEnabled,
+      PayloadCaptureChannels: props.defaultValues.PayloadCaptureChannels,
       log_setting: {
         user_export_enabled:
           props.defaultValues['log_setting.user_export_enabled'],
@@ -103,6 +110,11 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   const onSubmit = async (values: LogSettingsFormValues) => {
     const changes = [
       ['LogConsumeEnabled', values.LogConsumeEnabled],
+      ['PayloadCaptureEnabled', values.PayloadCaptureEnabled],
+      [
+        'PayloadCaptureChannels',
+        values.PayloadCaptureChannels.trim(),
+      ],
       [
         'log_setting.user_export_enabled',
         values.log_setting.user_export_enabled,
@@ -157,6 +169,62 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                   </FormControl>
                   <FormMessage />
                 </SettingsSwitchItem>
+              )}
+            />
+          </div>
+
+          <Separator />
+
+          <div
+            role='group'
+            aria-labelledby={payloadTitleId}
+            className='flex min-w-0 flex-col gap-4'
+          >
+            <h4 id={payloadTitleId} className='font-medium'>
+              {t('请求报文留档')}
+            </h4>
+            <FormField
+              control={form.control}
+              name='PayloadCaptureEnabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('记录客户请求报文')}</FormLabel>
+                    <FormDescription>
+                      {t(
+                        '把进入转发的请求体原样落库，用于排障；单条最多 1MiB，只保留最近 24 小时。开启后数据库写入量会明显增加。'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </SettingsSwitchItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='PayloadCaptureChannels'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('只记录以下渠道')}</FormLabel>
+                  <FormControl>
+                    <Input
+                      placeholder='150, 151（留空表示全部渠道）'
+                      {...field}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t(
+                      '填渠道 ID，多个用英文逗号分隔；留空表示所有渠道都记录。保存后立即生效，无需重启。'
+                    )}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
               )}
             />
           </div>

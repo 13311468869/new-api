@@ -42,6 +42,8 @@ function Fixture() {
         <LogSettingsSection
           defaultValues={{
             LogConsumeEnabled: true,
+            PayloadCaptureEnabled: false,
+            PayloadCaptureChannels: '',
             'log_setting.user_export_enabled': true,
             'log_setting.max_range_days': 30,
             'system_task_setting.retention_days': 30,
@@ -86,6 +88,7 @@ test('the page shows the log modules in order, each with its own controls', asyn
     screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)
   ).toEqual([
     'Log recording',
+    '请求报文留档',
     'Log search and export',
     'System task records',
     'Clean history logs',

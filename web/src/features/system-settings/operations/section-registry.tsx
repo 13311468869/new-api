@@ -104,6 +104,8 @@ const OPERATIONS_SECTIONS = [
       <LogSettingsSection
         defaultValues={{
           LogConsumeEnabled: Boolean(settings.LogConsumeEnabled),
+          PayloadCaptureEnabled: Boolean(settings.PayloadCaptureEnabled),
+          PayloadCaptureChannels: settings.PayloadCaptureChannels ?? '',
           'log_setting.user_export_enabled':
             settings['log_setting.user_export_enabled'] ?? true,
           'log_setting.max_range_days':

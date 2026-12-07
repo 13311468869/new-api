@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
@@ -61,6 +62,10 @@ func RecordRequestPayload(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
 		// Realtime 走 WebSocket，没有 HTTP 请求体。
 		return
 	}
+	channelId := channelIdOf(relayInfo)
+	if !PayloadCaptureEnabledForChannel(channelId) {
+		return
+	}
 	row := buildRequestPayloadRow(c, relayInfo)
 	if row == nil {
 		return
@@ -72,6 +77,26 @@ func RecordRequestPayload(c *gin.Context, relayInfo *relaycommon.RelayInfo) {
 			common.SysError(common.LogText("failed to record request payload (request_id=%s): %s", requestId, err.Error()))
 		}
 	})
+}
+
+// PayloadCaptureEnabledForChannel 判断这个渠道是否需要落库：
+// 总开关打开，且渠道命中白名单；白名单为空表示全部渠道。
+// 配置改动通过 option 热更新，下一次请求即生效，不需要重启实例。
+func PayloadCaptureEnabledForChannel(channelId int) bool {
+	if !operation_setting.PayloadCaptureEnabled {
+		return false
+	}
+	channels := operation_setting.PayloadCaptureChannelSet()
+	if len(channels) == 0 {
+		// 未配置白名单：全部渠道。
+		return true
+	}
+	if channelId <= 0 {
+		// 拿不到渠道（例如渠道选择失败）时，白名单模式下不落库。
+		return false
+	}
+	_, ok := channels[channelId]
+	return ok
 }
 
 // channelIdOf 安全读取渠道 id：ChannelMeta 尚未初始化（nil）时返回 0，避免解引用 panic。
