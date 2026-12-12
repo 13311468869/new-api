@@ -176,6 +176,20 @@ var RelayIdleConnTimeout int // unit is second
 var RelayHTTP2PingIdleTimeout int // seconds without incoming frames before probing; 0 disables probes
 var RelayHTTP2PingTimeout int     // seconds to wait for a PING acknowledgement
 
+// RelayTCPKeepAlive* configure kernel-level TCP keepalive on every relay
+// connection. This is the dead-peer detector used instead of the HTTP/2 PING
+// probe: the kernel only probes an idle socket, so an upstream that is simply
+// slow (long prompt processing before the first byte, a pause in an SSE stream)
+// keeps its connection, while a peer that really disappeared -- NAT expiry,
+// half-open socket, crashed process -- is detected after
+// Idle + Count*Interval seconds and the request fails fast.
+//
+// Count must stay small (<=3 on most kernels) or detection takes minutes; 0 on
+// any of the three disables the override and keeps the net/http defaults.
+var RelayTCPKeepAliveIdle int     // unit is second
+var RelayTCPKeepAliveInterval int // unit is second
+var RelayTCPKeepAliveCount int
+
 // RelayResponseHeaderTimeout limits how long the relay transport waits for the
 // upstream response headers after the request has been fully written.
 // 0 disables it (previous behaviour: wait forever).

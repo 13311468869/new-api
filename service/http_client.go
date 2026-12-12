@@ -76,15 +76,48 @@ func ValidateSSRFProtectedFetchURL(urlStr string) error {
 // time.Duration without overflowing (~292 years).
 const maxTimeoutSeconds = int(math.MaxInt64 / int64(time.Second))
 
+// relayTCPKeepAliveConfig turns RELAY_TCP_KEEPALIVE_* into a net.KeepAliveConfig.
+// A zero value (Enable=false) means "keep the net/http default".
+func relayTCPKeepAliveConfig() net.KeepAliveConfig {
+	idle := common.RelayTCPKeepAliveIdle
+	interval := common.RelayTCPKeepAliveInterval
+	count := common.RelayTCPKeepAliveCount
+	if idle <= 0 || interval <= 0 || count <= 0 {
+		return net.KeepAliveConfig{}
+	}
+	return net.KeepAliveConfig{
+		Enable:   true,
+		Idle:     time.Duration(min(idle, maxTimeoutSeconds)) * time.Second,
+		Interval: time.Duration(min(interval, maxTimeoutSeconds)) * time.Second,
+		Count:    count,
+	}
+}
+
+// newRelayDialer builds the dialer shared by every relay transport. TCP
+// keepalive is the dead-peer detector: it only probes a socket that has been
+// idle, so a slow-but-healthy upstream keeps its connection, while a vanished
+// peer is still detected in Idle + Count*Interval seconds. HTTP/2 PING is NOT
+// used for this -- net/http closes the whole connection on a missed PONG, which
+// aborts every stream multiplexed on it, including streams that are simply
+// waiting for the upstream's first byte. Keep RELAY_HTTP2_PING_IDLE_TIMEOUT=0
+// unless the probe is explicitly wanted.
+func newRelayDialer() *net.Dialer {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	if cfg := relayTCPKeepAliveConfig(); cfg.Enable {
+		dialer.KeepAliveConfig = cfg
+	}
+	return dialer
+}
+
 func newRelayHTTPTransport() *http.Transport {
 	var transport *http.Transport
 	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok && defaultTransport != nil {
 		transport = defaultTransport.Clone()
 	} else {
-		dialer := &net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
+		dialer := newRelayDialer()
 		transport = &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			DialContext:           dialer.DialContext,
@@ -93,6 +126,10 @@ func newRelayHTTPTransport() *http.Transport {
 			ExpectContinueTimeout: time.Second,
 		}
 	}
+	// Replace the cloned net/http dialer so the keepalive knobs actually apply.
+	// The clone keeps DefaultTransport's dialer, whose probe count is the kernel
+	// default (9), and that is far too slow to notice a dead upstream.
+	transport.DialContext = newRelayDialer().DialContext
 	transport.MaxIdleConns = common.RelayMaxIdleConns
 	transport.MaxIdleConnsPerHost = common.RelayMaxIdleConnsPerHost
 	transport.IdleConnTimeout = time.Duration(common.RelayIdleConnTimeout) * time.Second
@@ -100,7 +137,9 @@ func newRelayHTTPTransport() *http.Transport {
 		if transport.HTTP2 == nil {
 			transport.HTTP2 = &http.HTTP2Config{}
 		}
-		// Probe the upstream connection, independently of downstream SSE heartbeats.
+		// Opt-in only: probing the upstream connection independently of
+		// downstream SSE heartbeats. A missed PONG closes the connection and
+		// aborts all streams on it, so this is off by default.
 		transport.HTTP2.SendPingTimeout = time.Duration(min(seconds, maxTimeoutSeconds)) * time.Second
 		transport.HTTP2.PingTimeout = time.Duration(min(max(common.RelayHTTP2PingTimeout, 0), maxTimeoutSeconds)) * time.Second
 	}
@@ -299,10 +338,7 @@ func configureProxyTransport(transport *http.Transport, proxyURL *url.URL) error
 		return nil
 	case "socks5", "socks5h":
 		transport.Proxy = nil
-		forwardDialer := &net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}
+		forwardDialer := newRelayDialer()
 		dialer, err := proxy.FromURL(proxyURL, forwardDialer)
 		if err != nil {
 			return err

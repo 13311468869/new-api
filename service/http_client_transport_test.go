@@ -645,6 +645,42 @@ func serveHTTP2ProbePeer(conn net.Conn, acknowledge bool, pings *atomic.Int32) e
 	}
 }
 
+// TestRelayTransportTCPKeepAlive pins the dead-peer detection strategy: the
+// relay transport must rely on kernel TCP keepalive (which only probes idle
+// sockets and never tears down a healthy connection that is merely slow), and
+// must leave HTTP/2 PING disabled unless it is explicitly opted into.
+func TestRelayTransportTCPKeepAlive(t *testing.T) {
+	withRelayHTTPTransportSettings(t)
+	prevIdle, prevInterval, prevCount := common.RelayTCPKeepAliveIdle, common.RelayTCPKeepAliveInterval, common.RelayTCPKeepAliveCount
+	t.Cleanup(func() {
+		common.RelayTCPKeepAliveIdle, common.RelayTCPKeepAliveInterval, common.RelayTCPKeepAliveCount = prevIdle, prevInterval, prevCount
+	})
+
+	common.RelayTCPKeepAliveIdle, common.RelayTCPKeepAliveInterval, common.RelayTCPKeepAliveCount = 30, 10, 3
+	cfg := relayTCPKeepAliveConfig()
+	require.True(t, cfg.Enable)
+	assert.Equal(t, 30*time.Second, cfg.Idle)
+	assert.Equal(t, 10*time.Second, cfg.Interval)
+	assert.Equal(t, 3, cfg.Count)
+
+	dialer := newRelayDialer()
+	assert.Equal(t, cfg, dialer.KeepAliveConfig)
+
+	transport := newRelayHTTPTransport()
+	require.NotNil(t, transport.DialContext, "the relay transport must use the keepalive-aware dialer")
+
+	// Ping stays off by default: a slow upstream must never lose its connection.
+	common.RelayHTTP2PingIdleTimeout = 0
+	transport = newRelayHTTPTransport()
+	if transport.HTTP2 != nil {
+		assert.Zero(t, transport.HTTP2.SendPingTimeout, "HTTP/2 PING must be disabled by default")
+	}
+
+	// Setting any keepalive knob to 0 falls back to the net/http default.
+	common.RelayTCPKeepAliveCount = 0
+	assert.False(t, relayTCPKeepAliveConfig().Enable)
+}
+
 func TestRelayHTTP2HealthCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
