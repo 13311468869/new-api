@@ -15,18 +15,22 @@ import (
 	"gorm.io/gorm"
 )
 
+// applyExplicitLogTextFilter 对文本字段做默认模糊搜索。
+// 用户输入普通文字时按「包含」匹配（自动补 %），仍可以手写 % 控制匹配位置。
 func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm.DB, error) {
+	value = strings.TrimSpace(value)
 	if value == "" {
 		return tx, nil
 	}
-	if strings.Contains(value, "%") {
-		condition, pattern, err := buildLogLikeCondition(column, value)
-		if err != nil {
-			return nil, err
-		}
-		return tx.Where(condition, pattern), nil
+	pattern := value
+	if !strings.Contains(value, "%") {
+		pattern = "%" + value + "%"
 	}
-	return tx.Where(column+" = ?", value), nil
+	condition, finalPattern, err := buildLogLikeCondition(column, pattern)
+	if err != nil {
+		return nil, err
+	}
+	return tx.Where(condition, finalPattern), nil
 }
 
 func buildLogLikeCondition(column string, value string) (string, string, error) {
@@ -521,8 +525,8 @@ func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	if tx, err = applyExplicitLogTextFilter(tx, "logs.username", f.Username); err != nil {
 		return nil, err
 	}
-	if f.TokenName != "" {
-		tx = tx.Where("logs.token_name = ?", f.TokenName)
+	if tx, err = applyExplicitLogTextFilter(tx, "logs.token_name", f.TokenName); err != nil {
+		return nil, err
 	}
 	if f.RequestId != "" {
 		tx = tx.Where("logs.request_id = ?", f.RequestId)
@@ -727,8 +731,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		return stat, err
 	}
 	if tokenName != "" {
-		tx = tx.Where("token_name = ?", tokenName)
-		rpmTpmQuery = rpmTpmQuery.Where("token_name = ?", tokenName)
+		if tx, err = applyExplicitLogTextFilter(tx, "token_name", tokenName); err != nil {
+			return stat, err
+		}
+		if rpmTpmQuery, err = applyExplicitLogTextFilter(rpmTpmQuery, "token_name", tokenName); err != nil {
+			return stat, err
+		}
 	}
 	if startTimestamp != 0 {
 		tx = tx.Where("created_at >= ?", startTimestamp)
@@ -778,11 +786,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 
 func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelName string, username string, tokenName string) (token int) {
 	tx := LOG_DB.Table("logs").Select("COALESCE(sum(prompt_tokens), 0) + COALESCE(sum(completion_tokens), 0)")
-	if username != "" {
-		tx = tx.Where("username = ?", username)
+	var err error
+	if tx, err = applyExplicitLogTextFilter(tx, "username", username); err != nil {
+		return 0
 	}
-	if tokenName != "" {
-		tx = tx.Where("token_name = ?", tokenName)
+	if tx, err = applyExplicitLogTextFilter(tx, "token_name", tokenName); err != nil {
+		return 0
 	}
 	if startTimestamp != 0 {
 		tx = tx.Where("created_at >= ?", startTimestamp)
@@ -790,8 +799,8 @@ func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	if endTimestamp != 0 {
 		tx = tx.Where("created_at <= ?", endTimestamp)
 	}
-	if modelName != "" {
-		tx = tx.Where("model_name = ?", modelName)
+	if tx, err = applyExplicitLogTextFilter(tx, "model_name", modelName); err != nil {
+		return 0
 	}
 	tx.Where("type = ?", LogTypeConsume).Scan(&token)
 	return token

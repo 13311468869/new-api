@@ -25,6 +25,7 @@ const (
 	SystemTaskTypeMidjourneyPoll = "midjourney_poll"
 	SystemTaskTypeAsyncTaskPoll  = "async_task_poll"
 	SystemTaskTypeChannelBalance = "channel_balance"
+	SystemTaskTypeChannelMargin  = "channel_margin_monthly"
 	SystemTaskTypeCleanup        = "system_task_cleanup"
 
 	systemTaskCleanupBatchSize = 500

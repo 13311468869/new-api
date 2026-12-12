@@ -78,6 +78,9 @@ func authHelper(c *gin.Context, minRole int) {
 		return
 	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
+	if !allowMustChangePasswordRequest(c, user) {
+		return
+	}
 	if lookup != nil {
 		setAccessTokenContext(c, lookup)
 	}
@@ -369,6 +372,37 @@ func setDashboardAuthContext(c *gin.Context, user *model.UserBase, identity serv
 	c.Set("session_version", identity.SessionVersion)
 	c.Set(authIdentityContextKey, identity)
 	user.WriteContext(c)
+}
+
+// mustChangePasswordAllowedPaths 是被要求强制改密的用户仍可访问的接口：
+// 读取自身信息、提交改密、二次验证、刷新令牌与登出。
+var mustChangePasswordAllowedPaths = map[string]bool{
+	"/api/user/self":      true, // GET 读取、PUT 提交改密
+	"/api/verify/methods": true,
+	"/api/verify":         true,
+	"/api/user/auth/refresh": true,
+	"/api/user/auth/logout":  true,
+}
+
+// allowMustChangePasswordRequest 对「必须先改密」的账号做接口闸门：
+// 除白名单外一律拒绝，直到用户提交新密码为止。
+func allowMustChangePasswordRequest(c *gin.Context, user *model.UserBase) bool {
+	if !user.GetSetting().MustChangePassword {
+		return true
+	}
+	path := c.FullPath()
+	if path == "" {
+		path = c.Request.URL.Path
+	}
+	if mustChangePasswordAllowedPaths[path] {
+		// 白名单只放行读取和改密，不放行删号。
+		if path == "/api/user/self" && c.Request.Method == http.MethodDelete {
+		} else {
+			return true
+		}
+	}
+	abortWithWebMessage(c, http.StatusForbidden, "MUST_CHANGE_PASSWORD", common.NewMessage("You must change your password before continuing"))
+	return false
 }
 
 // abortWithWebMessage answers a web console request; the web console

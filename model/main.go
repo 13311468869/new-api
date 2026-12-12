@@ -378,6 +378,8 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&UserModelDiscount{},
+		&ChannelMarginMonthly{},
+		&ChannelMarginMonthlyMeta{},
 		&RelayRequestPayload{},
 	)
 	if err != nil {

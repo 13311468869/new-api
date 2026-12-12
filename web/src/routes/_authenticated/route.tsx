@@ -38,6 +38,11 @@ export const Route = createFileRoute('/_authenticated')({
         search: { redirect: location.href },
       })
     }
+
+    // 首次登录（或被管理员重置密码后）必须先自己改密，才允许进入控制台。
+    if (auth.user.must_change_password) {
+      throw redirect({ to: '/first-password', replace: true })
+    }
   },
   component: AuthenticatedLayout,
 })

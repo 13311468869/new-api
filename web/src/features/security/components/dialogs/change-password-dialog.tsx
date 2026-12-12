@@ -68,6 +68,8 @@ interface ChangePasswordDialogProps {
   username: string
   hasPassword?: boolean
   onSuccess?: () => void
+  // forced：强制改密场景，不提供取消入口，也不能点遮罩/ESC 关闭。
+  forced?: boolean
 }
 
 export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
@@ -100,6 +102,10 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
   }, [props.open, cancel, reset])
 
   const handleOpenChange = (open: boolean) => {
+    if (!open && props.forced) {
+      // 强制改密时忽略关闭请求，必须先把密码改掉。
+      return
+    }
     if (!open) {
       security.cancel()
       form.reset(emptyPasswordForm)
@@ -174,13 +180,15 @@ export function ChangePasswordDialog(props: ChangePasswordDialogProps) {
         contentHeight='auto'
         footer={
           <>
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() => handleOpenChange(false)}
-            >
-              {t('Cancel')}
-            </Button>
+            {!props.forced && (
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => handleOpenChange(false)}
+              >
+                {t('Cancel')}
+              </Button>
+            )}
             <Button
               type='submit'
               form='change-password-form'

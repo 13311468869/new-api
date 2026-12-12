@@ -74,6 +74,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 			other.SetPublic("usage_facts", snap.UsageFacts)
 		}
 		setTaskImageCount(other, snap.UsageFacts["image_count"])
+		// 客户专属倍率：预扣这条日志也写上，客户在日志详情里能直接看到这笔按几折扣的。
+		if discounts := userpricing.GetDiscounts(info.UserId, snap.ModelName); !discounts.IsNeutral() {
+			other.SetPublic("user_discounts", map[string]float64{"ratio": discounts.Ratio})
+		}
 	} else {
 		setTaskImageCount(other, info.PriceData.OtherRatios()["image_count"])
 	}
@@ -171,6 +175,10 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 			other.SetPublic("billing_mode", "tiered_expr")
 			other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 			other.SetPublic("matched_tier", snap.EstimatedTier)
+			// 客户专属倍率（扩展）：结算日志里单独标出，避免和分组倍率混在一起看不出折扣有没有落地。
+			if discounts := userpricing.GetDiscounts(task.UserId, snap.ModelName); !discounts.IsNeutral() {
+				other.SetPublic("user_discounts", map[string]float64{"ratio": discounts.Ratio})
+			}
 			if len(snap.UsageFacts) > 0 {
 				other.SetPublic("usage_facts", snap.UsageFacts)
 			}
@@ -442,6 +450,24 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	})
 	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
 	return true
+}
+
+// ApplyCustomerDiscountToTaskQuota 把客户专属倍率乘到任务结算后的额度上。
+// 任务预扣（relay_task.go）已经乘过同一倍率，结算必须保持同一口径，
+// 否则预扣按折扣价、结算按原价，客户会看到"折后预扣、原价实扣"。
+func ApplyCustomerDiscountToTaskQuota(userId int, modelName string, quota int) int {
+	if quota <= 0 || userId <= 0 {
+		return quota
+	}
+	discounts := userpricing.GetDiscounts(userId, modelName)
+	if discounts.IsNeutral() {
+		return quota
+	}
+	discounted, _ := common.QuotaRoundChecked(float64(quota) * discounts.Ratio)
+	if discounted < 0 {
+		return 0
+	}
+	return discounted
 }
 
 // EvaluateTaskCompletionUsage evaluates actual facts against the frozen task

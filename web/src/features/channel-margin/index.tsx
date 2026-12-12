@@ -27,10 +27,18 @@ import {
   deleteChannelCost,
   getChannelCosts,
   getChannelOptions,
+  getGrossMarginMonths,
   getGrossMarginReport,
+  recomputeGrossMarginMonth,
   upsertChannelCost,
 } from './api'
-import type { ChannelModelCost, CostMode, GrossMarginReport } from './api'
+import type {
+  ChannelModelCost,
+  CostMode,
+  GrossMarginDimension,
+  GrossMarginMonthMeta,
+  GrossMarginReport,
+} from './api'
 
 // 站内 quota 与美元的换算基准，与后端 QuotaPerUnit 一致。
 const QUOTA_PER_USD = 500000
@@ -43,12 +51,36 @@ function percent(v: number): string {
   return `${(v * 100).toFixed(1)}%`
 }
 
+// 自然月键，和前端月份下拉、后端跑批共用 YYYY-MM。
+function monthKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+function monthOffset(base: Date, offset: number): string {
+  return monthKey(
+    new Date(base.getFullYear(), base.getMonth() + offset, 1)
+  )
+}
+
+function formatTimestamp(ts: number): string {
+  if (!ts) return '—'
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export function ChannelMargin() {
   const { t } = useTranslation()
   const { models } = usePricingData()
 
-  const [days, setDays] = useState(7)
+  const [month, setMonth] = useState(() => monthOffset(new Date(), -1))
+  const [months, setMonths] = useState<GrossMarginMonthMeta[]>([])
+  const [recomputing, setRecomputing] = useState(false)
+  const [recomputeMessage, setRecomputeMessage] = useState('')
   const [filterChannel, setFilterChannel] = useState('')
+  const [filterUser, setFilterUser] = useState('')
+  const [dimension, setDimension] =
+    useState<GrossMarginDimension>('channel_user')
   const [report, setReport] = useState<GrossMarginReport | null>(null)
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState('')
@@ -71,16 +103,19 @@ export function ChannelMargin() {
   const [formMessage, setFormMessage] = useState('')
 
   async function loadReport(
-    currentDays: number = days,
-    channel: string = filterChannel
+    currentMonth: string = month,
+    channel: string = filterChannel,
+    user: string = filterUser,
+    dim: GrossMarginDimension = dimension
   ) {
     setReportLoading(true)
     setReportError('')
     try {
       setReport(
         await getGrossMarginReport(
-          currentDays,
-          channel ? Number(channel) : undefined
+          currentMonth,
+          channel ? Number(channel) : undefined,
+          { userId: user ? Number(user) : undefined, dimension: dim }
         )
       )
     } catch (e) {
@@ -101,16 +136,63 @@ export function ChannelMargin() {
     }
   }
 
+  async function loadMonths() {
+    try {
+      setMonths(await getGrossMarginMonths())
+    } catch {
+      // 月份列表失败不影响主流程
+    }
+  }
+
   useEffect(() => {
     void loadReport()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [days, filterChannel])
+  }, [month, filterChannel, filterUser, dimension])
 
   useEffect(() => {
     void loadCosts()
+    void loadMonths()
     void getChannelOptions().then(setChannelOptions)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 月份下拉：既有跑批记录 + 本月 / 上月，按时间倒序，方便直接切到本月看进度。
+  const monthOptions = useMemo(() => {
+    const now = new Date()
+    const set = new Set<string>(months.map((m) => m.month))
+    set.add(monthOffset(now, 0))
+    set.add(monthOffset(now, -1))
+    set.add(month)
+    return Array.from(set).sort().reverse()
+  }, [months, month])
+
+  const monthStatus = useMemo(
+    () => months.find((m) => m.month === month) ?? null,
+    [months, month]
+  )
+
+  async function handleRecompute() {
+    if (
+      !window.confirm(
+        t('确认重算 {{month}} 的毛利明细？跑批在后台进行，完成前页面显示旧数据。', {
+          month,
+        })
+      )
+    ) {
+      return
+    }
+    setRecomputing(true)
+    setRecomputeMessage('')
+    try {
+      await recomputeGrossMarginMonth(month)
+      setRecomputeMessage(t('已提交重算任务，稍后刷新查看'))
+      await loadMonths()
+    } catch (e) {
+      setRecomputeMessage(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRecomputing(false)
+    }
+  }
 
   const channelNameById = useMemo(() => {
     const map = new Map<number, string>()
@@ -197,11 +279,22 @@ export function ChannelMargin() {
             <h1 className='text-xl font-semibold'>{t('渠道毛利报表')}</h1>
             <p className='text-muted-foreground mt-1 text-xs'>
               {t(
-                '成本按「渠道 × 模型」进价计算，只依赖 token 数，不受客户折扣影响'
+                '成本按「渠道 × 模型」进价计算；原价来自日志记录的实际折扣，折扣改过也不会影响历史流水'
               )}
             </p>
           </div>
           <div className='flex flex-wrap items-center gap-2'>
+            <select
+              value={dimension}
+              onChange={(e) =>
+                setDimension(e.target.value as GrossMarginDimension)
+              }
+              className='bg-background rounded-md border px-2 py-1.5 text-sm'
+            >
+              <option value='channel_user'>{t('渠道 × 模型 × 用户')}</option>
+              <option value='channel'>{t('渠道 × 模型')}</option>
+              <option value='user'>{t('用户 × 模型')}</option>
+            </select>
             <select
               value={filterChannel}
               onChange={(e) => setFilterChannel(e.target.value)}
@@ -214,26 +307,59 @@ export function ChannelMargin() {
                 </option>
               ))}
             </select>
-            {[7, 30, 90].map((d) => (
-              <button
-                key={d}
-                onClick={() => setDays(d)}
-                className={`rounded-md border px-3 py-1.5 text-sm ${
-                  days === d
-                    ? 'bg-foreground text-background'
-                    : 'bg-background hover:bg-muted'
-                }`}
-              >
-                {t('近 {{count}} 天', { count: d })}
-              </button>
-            ))}
+            <input
+              value={filterUser}
+              onChange={(e) => setFilterUser(e.target.value)}
+              placeholder={t('用户 ID（可选）')}
+              className='bg-background w-28 rounded-md border px-2 py-1.5 text-sm'
+            />
+            <select
+              value={month}
+              onChange={(e) => setMonth(e.target.value)}
+              className='bg-background rounded-md border px-2 py-1.5 text-sm'
+            >
+              {monthOptions.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
             <button
-              onClick={() => void loadReport()}
+              onClick={() => void handleRecompute()}
+              disabled={recomputing}
+              className='hover:bg-muted rounded-md border px-3 py-1.5 text-sm disabled:opacity-50'
+            >
+              {recomputing ? t('提交中...') : t('重算该月')}
+            </button>
+            <button
+              onClick={() => {
+                void loadReport()
+                void loadMonths()
+              }}
               className='hover:bg-muted rounded-md border px-3 py-1.5 text-sm'
             >
               {t('刷新')}
             </button>
           </div>
+        </div>
+
+        <div className='text-muted-foreground mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs'>
+          <span>
+            {t('每月 1 日 05:00 自动跑批上一个自然月，跑批期间不影响线上业务')}
+          </span>
+          <span>
+            {t('数据生成时间')}：{formatTimestamp(report?.generated_at ?? 0)}
+          </span>
+          {monthStatus?.status === 'running' && (
+            <span className='text-amber-600'>{t('该月正在跑批')}</span>
+          )}
+          {monthStatus?.status === 'failed' && (
+            <span className='text-destructive'>
+              {t('上次跑批失败')}
+              {monthStatus.message ? `：${monthStatus.message}` : ''}
+            </span>
+          )}
+          {recomputeMessage && <span>{recomputeMessage}</span>}
         </div>
 
         {reportLoading ? (
@@ -244,9 +370,17 @@ export function ChannelMargin() {
           <p className='text-destructive py-6 text-sm'>{reportError}</p>
         ) : report ? (
           <>
-            <div className='mb-4 grid grid-cols-2 gap-3 md:grid-cols-4'>
+            {!report.generated && (
+              <div className='mb-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700'>
+                {t(
+                  '该月还没有跑批结果，明细可能为空。可点「重算该月」提交后台任务，跑完刷新查看。'
+                )}
+              </div>
+            )}
+            <div className='mb-4 grid grid-cols-2 gap-3 md:grid-cols-5'>
               {[
-                [t('收入'), usd(report.total_revenue_quota)],
+                [t('官方原价'), usd(report.total_list_quota)],
+                [t('实收'), usd(report.total_revenue_quota)],
                 [t('成本'), usd(report.total_cost_quota)],
                 [t('毛利'), usd(report.total_gross_quota)],
                 [t('毛利率'), percent(report.total_margin_rate)],
@@ -269,10 +403,17 @@ export function ChannelMargin() {
               <table className='w-full text-sm'>
                 <thead>
                   <tr className='border-b text-xs'>
-                    <th className='px-3 py-2 text-left'>{t('渠道')}</th>
+                    {dimension !== 'user' && (
+                      <th className='px-3 py-2 text-left'>{t('渠道')}</th>
+                    )}
+                    {dimension !== 'channel' && (
+                      <th className='px-3 py-2 text-left'>{t('用户')}</th>
+                    )}
                     <th className='px-3 py-2 text-left'>{t('模型')}</th>
                     <th className='px-3 py-2 text-right'>{t('请求')}</th>
-                    <th className='px-3 py-2 text-right'>{t('收入')}</th>
+                    <th className='px-3 py-2 text-right'>{t('官方原价')}</th>
+                    <th className='px-3 py-2 text-right'>{t('折扣')}</th>
+                    <th className='px-3 py-2 text-right'>{t('实收')}</th>
                     <th className='px-3 py-2 text-right'>{t('成本')}</th>
                     <th className='px-3 py-2 text-right'>{t('毛利')}</th>
                     <th className='px-3 py-2 text-right'>{t('毛利率')}</th>
@@ -281,14 +422,31 @@ export function ChannelMargin() {
                 <tbody className='divide-y'>
                   {report.items.map((row) => (
                     <tr
-                      key={`${row.channel_id}-${row.model_name}`}
+                      key={`${row.channel_id}-${row.model_name}-${row.user_id}`}
                       className='hover:bg-muted/25'
                     >
-                      <td className='px-3 py-2'>
-                        {row.channel_id} {row.channel_name || ''}
-                      </td>
+                      {dimension !== 'user' && (
+                        <td className='px-3 py-2'>
+                          {row.channel_id} {row.channel_name || ''}
+                        </td>
+                      )}
+                      {dimension !== 'channel' && (
+                        <td className='px-3 py-2'>
+                          {row.user_id > 0
+                            ? `${row.user_id} ${row.username || ''}`
+                            : '—'}
+                        </td>
+                      )}
                       <td className='px-3 py-2'>{row.model_name}</td>
                       <td className='px-3 py-2 text-right'>{row.requests}</td>
+                      <td className='px-3 py-2 text-right'>
+                        {usd(row.list_quota)}
+                      </td>
+                      <td className='px-3 py-2 text-right'>
+                        {row.list_quota > 0
+                          ? row.discount_ratio.toFixed(2)
+                          : '—'}
+                      </td>
                       <td className='px-3 py-2 text-right'>
                         {usd(row.revenue_quota)}
                       </td>
@@ -312,7 +470,7 @@ export function ChannelMargin() {
                   {report.items.length === 0 && (
                     <tr>
                       <td
-                        colSpan={7}
+                        colSpan={dimension === 'channel_user' ? 10 : 9}
                         className='text-muted-foreground py-10 text-center'
                       >
                         {t('这段时间没有消费记录')}

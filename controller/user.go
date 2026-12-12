@@ -519,6 +519,7 @@ func buildSelfUserData(user *model.User) map[string]any {
 		"inviter_id":        user.InviterId,
 		"linux_do_id":       user.LinuxDOId,
 		"setting":           user.Setting,
+		"must_change_password": userSetting.MustChangePassword,
 		"stripe_customer":   user.StripeCustomer,
 		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
 		"permissions":       permissions,
@@ -721,6 +722,12 @@ func UpdateUser(c *gin.Context) {
 			return
 		}
 	}
+	// 管理员给用户设置/重置了密码，则要求该用户下次登录先自行改密。
+	if updatePassword {
+		if err := model.SetMustChangePassword(updatedUser.Id, true); err != nil {
+			common.SysLog(common.LogText("failed to mark must_change_password for user %d: %s", updatedUser.Id, err.Error()))
+		}
+	}
 	if err := model.PublishUserAuthCache(updatedUser.Id); err != nil {
 		common.ApiError(c, err)
 		return
@@ -790,6 +797,11 @@ func UpdateSelf(c *gin.Context) {
 	if value, exists := requestData["password"]; exists && value != nil {
 		password, isString := value.(string)
 		passwordRequested = !isString || password != ""
+	}
+	// 被要求强制改密的用户，只能提交改密请求，其它自助修改一律拦截。
+	if mustChange, err := model.MustChangePasswordOf(c.GetInt("id")); err == nil && mustChange && !passwordRequested {
+		common.ApiErrorT(c, "You must change your password before updating other profile settings")
+		return
 	}
 	succeeded, notificationFailed := false, false
 	if passwordRequested {
@@ -895,6 +907,10 @@ func UpdateSelf(c *gin.Context) {
 		if err := model.ChangeUserPassword(identity, &cleanUser, firstPassword); err != nil {
 			writeSecurityOperationError(c, err)
 			return
+		}
+		// 改密成功即解除强制改密标记。
+		if err := model.SetMustChangePassword(cleanUser.Id, false); err != nil {
+			common.SysLog(common.LogText("failed to clear must_change_password for user %d: %s", cleanUser.Id, err.Error()))
 		}
 		succeeded = true
 		notificationFailed = service.NotifyAccountSecurityChange(service.AccountMailLanguage(c, current.Id), current.Email, i18n.MsgSecurityEventPasswordUpdated) != nil
@@ -1057,6 +1073,11 @@ func CreateUser(c *gin.Context) {
 		}
 	}
 	cleanUser.FinishInsert(0)
+
+	// 管理端新建的用户，首次登录必须先改掉管理员设置的初始密码。
+	if err := model.SetMustChangePassword(cleanUser.Id, true); err != nil {
+		common.SysLog(common.LogText("failed to mark must_change_password for user %d: %s", cleanUser.Id, err.Error()))
+	}
 
 	auditParams["username"] = cleanUser.Username
 	recordManageAuditFor(c, cleanUser.Id, "user.create", auditParams)

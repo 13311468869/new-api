@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	commonRelay "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+
+	"gorm.io/gorm"
 )
 
 type TaskStatus string
@@ -262,11 +265,24 @@ type SyncTaskQueryParams struct {
 	ChannelID      string
 	TaskID         string
 	UserID         string
+	Username       string
 	Action         string
 	Status         string
 	StartTimestamp int64
 	EndTimestamp   int64
 	UserIDs        []int
+}
+
+// applyTaskSearchFilters 处理任务日志的文本搜索：任务 ID 与用户名都按「包含」模糊匹配。
+// 用户名不在 tasks 表里，先按用户表模糊查出 id 再用子查询过滤。
+func applyTaskSearchFilters(query *gorm.DB, params SyncTaskQueryParams) *gorm.DB {
+	if taskID := strings.TrimSpace(params.TaskID); taskID != "" {
+		query = query.Where("task_id LIKE ?", "%"+taskID+"%")
+	}
+	if username := strings.TrimSpace(params.Username); username != "" {
+		query = query.Where("user_id IN (?)", DB.Model(&User{}).Select("id").Where("username LIKE ?", "%"+username+"%"))
+	}
+	return query
 }
 
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
@@ -323,9 +339,7 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 	// 初始化查询构建器
 	query := DB.Where("user_id = ?", userId)
 
-	if queryParams.TaskID != "" {
-		query = query.Where("task_id = ?", queryParams.TaskID)
-	}
+	query = applyTaskSearchFilters(query, queryParams)
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
@@ -374,9 +388,7 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	if len(queryParams.UserIDs) != 0 {
 		query = query.Where("user_id in (?)", queryParams.UserIDs)
 	}
-	if queryParams.TaskID != "" {
-		query = query.Where("task_id = ?", queryParams.TaskID)
-	}
+	query = applyTaskSearchFilters(query, queryParams)
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
@@ -631,9 +643,7 @@ func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 	if len(queryParams.UserIDs) != 0 {
 		query = query.Where("user_id in (?)", queryParams.UserIDs)
 	}
-	if queryParams.TaskID != "" {
-		query = query.Where("task_id = ?", queryParams.TaskID)
-	}
+	query = applyTaskSearchFilters(query, queryParams)
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}
@@ -654,9 +664,7 @@ func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	var total int64
 	query := DB.Model(&Task{}).Where("user_id = ?", userId)
-	if queryParams.TaskID != "" {
-		query = query.Where("task_id = ?", queryParams.TaskID)
-	}
+	query = applyTaskSearchFilters(query, queryParams)
 	if queryParams.Action != "" {
 		query = query.Where("action = ?", queryParams.Action)
 	}

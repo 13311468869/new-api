@@ -418,7 +418,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			if err != nil {
 				logger.LogWarn(c, common.LogText("task immediate usage settlement failed; retaining reserved quota: %v", err))
 			} else {
-				finalQuota = settlement.ActualQuotaAfterGroup
+				finalQuota = service.ApplyCustomerDiscountToTaskQuota(info.UserId, snap.ModelName, settlement.ActualQuotaAfterGroup)
 				snap.UsageFacts = facts
 				snap.EstimatedTier = settlement.MatchedTier
 				noteTaskQuotaClamp(info, settlement.Clamp)

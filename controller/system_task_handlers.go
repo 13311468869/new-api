@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -23,6 +24,45 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
+	service.RegisterSystemTaskHandler(channelMarginHandler{})
+}
+
+// channelMarginHandler runs the monthly gross-margin aggregation. It is due once
+// a month around the configured day/hour, and it can also be queued manually for
+// a specific month. The run is deliberately slow (log queries are split into
+// time slices with sleeps in between) so the platform is not disturbed.
+type channelMarginHandler struct{}
+
+func (channelMarginHandler) Type() string { return model.SystemTaskTypeChannelMargin }
+
+func (channelMarginHandler) Enabled() bool { return service.ChannelMarginBatchDue(time.Now()) }
+
+func (channelMarginHandler) Interval() time.Duration { return 30 * time.Minute }
+
+func (channelMarginHandler) NewPayload() any { return nil }
+
+type channelMarginTaskPayload struct {
+	Month string `json:"month,omitempty"`
+}
+
+func (channelMarginHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	payload := channelMarginTaskPayload{}
+	if err := task.DecodePayload(&payload); err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		return
+	}
+	month := strings.TrimSpace(payload.Month)
+	if month == "" {
+		month = service.PreviousMonthKey(time.Now())
+	}
+	summary, err := service.ComputeChannelMarginMonth(ctx, month, service.MonthlyMarginComputeOptions{
+		Progress: service.NewSystemTaskProgressReporter(task, runnerID),
+	})
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
 
 // systemTaskCleanupHandler deletes, once a day, the finished system tasks

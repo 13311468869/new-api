@@ -197,6 +197,32 @@ func UpdateUserSetting(userId int, setting dto.UserSetting) error {
 	return PublishUserAuthCache(userId)
 }
 
+// SetMustChangePassword 标记/取消「下次登录必须修改密码」。
+// 标记存在用户 setting 里，随用户鉴权缓存一起下发，避免额外加列与额外查询。
+func SetMustChangePassword(userId int, required bool) error {
+	if userId <= 0 {
+		return common.NewMessage("ID is empty!")
+	}
+	setting, err := GetUserSetting(userId, true)
+	if err != nil {
+		return err
+	}
+	if setting.MustChangePassword == required {
+		return nil
+	}
+	setting.MustChangePassword = required
+	return UpdateUserSetting(userId, setting)
+}
+
+// MustChangePasswordOf 读取某用户当前的强制改密标记（直接从库读取，不走缓存）。
+func MustChangePasswordOf(userId int) (bool, error) {
+	setting, err := GetUserSetting(userId, true)
+	if err != nil {
+		return false, err
+	}
+	return setting.MustChangePassword, nil
+}
+
 // userBindColumns 允许通过 UpdateUserBindColumn 更新的第三方账号绑定列白名单。
 // 列名只可能来自代码内部的 provider 实现，白名单是防御纵深，不依赖调用方自律。
 var userBindColumns = map[string]bool{

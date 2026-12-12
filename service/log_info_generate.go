@@ -104,6 +104,17 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 	}
 }
 
+// attachUserDiscountToOther 把客户专属倍率写入日志 other，前端日志详情会单独展示一行“客户折扣”。
+// 未配置折扣（neutral）时不写，避免给所有客户平白多出一行。
+func attachUserDiscountToOther(other *model.LogOther, relayInfo *relaycommon.RelayInfo, modelName string) {
+	if other == nil || relayInfo == nil || relayInfo.UserId <= 0 || modelName == "" {
+		return
+	}
+	if discounts := userpricing.GetDiscounts(relayInfo.UserId, modelName); !discounts.IsNeutral() {
+		other.SetPublic("user_discounts", map[string]float64{"ratio": discounts.Ratio})
+	}
+}
+
 func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelRatio, groupRatio, completionRatio float64,
 	cacheTokens int, cacheRatio float64, modelPrice float64, userGroupRatio float64) *model.LogOther {
 	MarkRequestPolicySuccess(ctx, relayInfo.StreamStatus)
@@ -115,6 +126,8 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("cache_ratio", cacheRatio)
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
+	// 客户专属倍率（扩展）：普通的按倍率请求也写进日志，客户在详情里能单独看到折扣。
+	attachUserDiscountToOther(other, relayInfo, relayInfo.OriginModelName)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
 	if relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)

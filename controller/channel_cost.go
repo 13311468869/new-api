@@ -3,7 +3,7 @@ package controller
 import (
 	"errors"
 	"strconv"
-	"time"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -37,6 +37,7 @@ func UpsertChannelModelCost(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	service.InvalidateGrossMarginCache()
 	common.ApiSuccess(c, req)
 }
 
@@ -48,33 +49,65 @@ func DeleteChannelModelCost(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	service.InvalidateGrossMarginCache()
 	common.ApiSuccess(c, nil)
 }
 
-// GetGrossMarginReport 只读聚合消费日志，输出渠道 × 模型维度的收入、成本、毛利。
-// 支持 start/end（Unix 秒），未传时默认最近 7 天；另可用 days 指定天数。
+// GetGrossMarginReport 读取某个月的毛利报表（自然月口径）。
+// 数据来自月度跑批结果 channel_margin_monthly，不再现场扫日志库。
+// month 为空默认上一个月；dimension 支持 channel / channel_user（默认） / user。
 func GetGrossMarginReport(c *gin.Context) {
-	now := time.Now().Unix()
-	end := now
-	start := now - 7*24*3600
-	if days, err := strconv.Atoi(c.Query("days")); err == nil && days > 0 && days <= 365 {
-		start = now - int64(days)*24*3600
-	}
-	if v, err := strconv.ParseInt(c.Query("start"), 10, 64); err == nil && v > 0 {
-		start = v
-	}
-	if v, err := strconv.ParseInt(c.Query("end"), 10, 64); err == nil && v > 0 {
-		end = v
-	}
-	if start >= end {
-		common.ApiError(c, errors.New("时间范围无效"))
-		return
-	}
+	month := c.Query("month")
 	channelId, _ := strconv.Atoi(c.Query("channel_id"))
-	report, err := service.GetGrossMarginReport(start, end, channelId)
+	userId, _ := strconv.Atoi(c.Query("user_id"))
+	dimension := c.DefaultQuery("dimension", service.GrossMarginDimensionChannelUser)
+	report, err := service.GetMonthlyMarginReport(month, dimension, channelId, userId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, report)
+}
+
+// GetGrossMarginMonths 返回已有跑批记录的月份列表，供前端月份下拉使用。
+func GetGrossMarginMonths(c *gin.Context) {
+	metas, err := model.ListChannelMarginMonthlyMetas(24)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, metas)
+}
+
+// RecomputeGrossMarginMonth 手动重算某个月的毛利明细。
+// 只是把一次跑批排进系统任务队列，真正的聚合在后台慢慢跑。
+func RecomputeGrossMarginMonth(c *gin.Context) {
+	month := c.Query("month")
+	if month == "" {
+		var req struct {
+			Month string `json:"month"`
+		}
+		_ = c.ShouldBindJSON(&req)
+		month = req.Month
+	}
+	month = strings.TrimSpace(month)
+	if _, _, err := service.MonthRange(month); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	task, queued, err := service.EnqueueSystemTask(model.SystemTaskTypeChannelMargin, map[string]string{"month": month})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if !queued {
+		common.ApiError(c, errors.New("已有跑批任务在执行，请等它跑完再重算"))
+		return
+	}
+	common.ApiSuccess(c, map[string]any{
+		"month":     month,
+		"queued":    queued,
+		"task_id":   task.ID,
+		"task_type": model.SystemTaskTypeChannelMargin,
+	})
 }
