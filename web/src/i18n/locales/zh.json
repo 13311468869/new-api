@@ -7035,6 +7035,8 @@
     "Total = used + remaining. It is not an initial allocation or a periodic budget; changing the remaining quota changes the total and percentage.": "总额度 = 已用 + 剩余，并非初始额度或周期预算。修改剩余额度会改变总额度和已用比例。",
     "Total Allocated": "总分配",
     "Total attempt budget exhausted": "整次尝试次数已耗尽",
+    "Replay after upstream connection failure": "上游连接中断，已补一次重试",
+    "Connection-failure storm, replay suspended": "连接失败过多，已暂停补重试",
     "Total check-ins": "累计签到",
     "Total consumed": "总消耗",
     "Total consumed quota": "总消耗额度",

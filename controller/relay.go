@@ -203,11 +203,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	// The budget starts at the administrator's retry_times and may grow by one
+	// when a transport failure spends the extra attempt (see the decision below).
+	retryBudget := common.RetryTimes
 	// 客户请求报文留档：必须等 ChannelMeta 初始化后再记录（否则 channel_id 为空），
 	// 且只记一次，避免重试重复落库。
 	requestPayloadRecorded := false
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	for ; retryParam.GetRetry() <= retryBudget; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
@@ -270,6 +273,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if decision.Action != "retry" {
 			break
+		}
+		// A transport failure that never reached the upstream spends one attempt
+		// on top of the exhausted budget. Realtime websocket sessions cannot be
+		// replayed once the socket handshake started, so they stay single-shot.
+		if service.IsTransportRetryDecision(decision) && relayFormat != types.RelayFormatOpenAIRealtime {
+			retryBudget = retryParam.GetRetry() + 1
 		}
 	}
 

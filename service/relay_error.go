@@ -38,6 +38,12 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 		return PolicyDecision{Action: "stop", Reason: "non_retryable_error", Source: "system"}
 	}
 	if retryTimes <= 0 {
+		// The normal budget is the administrator's retry_times. A transport
+		// failure that never reached the upstream gets one extra attempt from
+		// its own bucket, guarded by the storm breaker.
+		if decision, ok := TransportRetryDecision(c, err); ok {
+			return decision
+		}
 		return PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}
 	}
 	code := err.StatusCode

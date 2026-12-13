@@ -202,6 +202,19 @@ var RelayResponseHeaderTimeout int // unit is second
 var RelayMaxIdleConns int
 var RelayMaxIdleConnsPerHost int
 
+// RelayTransportRetry* configure the single extra attempt given to a request
+// that died in the transport layer (connection reset, TLS handshake failure,
+// dial error) after the normal retry budget was already spent. The upstream
+// never answered such a request, so replaying it cannot duplicate billing.
+//
+// The breaker counts transport failures inside a short rolling window and
+// stops granting the extra attempt once the window is full, so an outage that
+// fails every request cannot double the load on a struggling upstream.
+var RelayTransportRetryEnabled bool
+var RelayTransportRetryBreakerFails int // failures that open the breaker
+var RelayTransportRetryBreakerWindow int // unit is second
+var RelayTransportRetryBreakerCooldown int // unit is second
+
 var GeminiSafetySetting string
 
 // https://docs.cohere.com/docs/safety-modes Type; NONE/CONTEXTUAL/STRICT

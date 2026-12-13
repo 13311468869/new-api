@@ -121,6 +121,10 @@ func InitEnv() {
 	RelayResponseHeaderTimeout = GetEnvOrDefault("RELAY_RESPONSE_HEADER_TIMEOUT", 1800)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
+	RelayTransportRetryEnabled = GetEnvOrDefaultBool("RELAY_TRANSPORT_RETRY", true)
+	RelayTransportRetryBreakerFails = GetEnvOrDefault("RELAY_TRANSPORT_RETRY_BREAKER_FAILS", 10)
+	RelayTransportRetryBreakerWindow = GetEnvOrDefault("RELAY_TRANSPORT_RETRY_BREAKER_WINDOW", 10)
+	RelayTransportRetryBreakerCooldown = GetEnvOrDefault("RELAY_TRANSPORT_RETRY_BREAKER_COOLDOWN", 30)
 
 	// Initialize string variables with GetEnvOrDefaultString
 	GeminiSafetySetting = GetEnvOrDefaultString("GEMINI_SAFETY_SETTING", "BLOCK_NONE")
