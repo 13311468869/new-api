@@ -18,6 +18,14 @@ BailianAccessKeyId
 /api/channel_cost/report/months
 /api/channel_cost/report/recompute
 channel_model_costs
+# 2026-12-18 对齐 ai 版：排除用户 / 时间段 / 进价历史
+/api/channel_cost/history
+channel_model_cost_histories
+exclude_user_ids
+segment_start
+price_window_start
+进价变更历史
+重算该月后显示
 #
 # --- 客户折扣总览 ---
 /api/user/pricing/discounts/list

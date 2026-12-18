@@ -56,17 +56,68 @@ func DeleteChannelModelCost(c *gin.Context) {
 // GetGrossMarginReport 读取某个月的毛利报表（自然月口径）。
 // 数据来自月度跑批结果 channel_margin_monthly，不再现场扫日志库。
 // month 为空默认上一个月；dimension 支持 channel / channel_user（默认） / user。
+// exclude_user_ids 传逗号分隔的用户 ID，被排除的用户不进行也不计入汇总。
 func GetGrossMarginReport(c *gin.Context) {
 	month := c.Query("month")
 	channelId, _ := strconv.Atoi(c.Query("channel_id"))
 	userId, _ := strconv.Atoi(c.Query("user_id"))
 	dimension := c.DefaultQuery("dimension", service.GrossMarginDimensionChannelUser)
-	report, err := service.GetMonthlyMarginReport(month, dimension, channelId, userId)
+	excludeUserIds := parseIdList(c.Query("exclude_user_ids"))
+	report, err := service.GetMonthlyMarginReport(month, dimension, channelId, userId, excludeUserIds)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, report)
+}
+
+// parseIdList 解析 "1,2,3" 这种逗号分隔的 ID 串，非法项直接忽略。
+func parseIdList(raw string) []int {
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	ids := make([]int, 0, len(parts))
+	for _, part := range parts {
+		id, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || id <= 0 {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	return ids
+}
+
+// GetChannelModelCostHistories 返回某个「渠道 × 模型」的进价变更历史。
+func GetChannelModelCostHistories(c *gin.Context) {
+	channelId, _ := strconv.Atoi(c.Query("channel_id"))
+	modelName := strings.TrimSpace(c.Query("model_name"))
+	if channelId <= 0 || modelName == "" {
+		common.ApiError(c, errors.New("channel_id 与 model_name 必填"))
+		return
+	}
+	items, err := model.ListChannelModelCostHistories(channelId, modelName)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if items == nil {
+		items = []model.ChannelModelCostHistory{}
+	}
+	common.ApiSuccess(c, items)
+}
+
+// DeleteChannelModelCostHistory 删除一条进价历史快照。
+func DeleteChannelModelCostHistory(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Query("id"), 10, 64)
+	if err := model.DeleteChannelModelCostHistory(id); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
 }
 
 // GetGrossMarginMonths 返回已有跑批记录的月份列表，供前端月份下拉使用。

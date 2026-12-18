@@ -84,7 +84,7 @@ func TestComputeChannelMarginMonthMatchesLiveReport(t *testing.T) {
 		t.Fatalf("meta 状态期望 succeeded，实际 %s", meta.Status)
 	}
 
-	report, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannel, 0, 0)
+	report, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannel, 0, 0, nil)
 	if err != nil {
 		t.Fatalf("读取月度报表失败: %v", err)
 	}

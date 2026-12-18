@@ -41,6 +41,9 @@ export type GrossMarginRow = {
   user_id: number
   username: string
   model_name: string
+  segment_start: string
+  segment_end: string
+  price_window_start: string
   requests: number
   prompt_tokens: number
   completion_tokens: number
@@ -54,6 +57,20 @@ export type GrossMarginRow = {
   cost_mode: CostMode
   cost_ratio: number
   cost_remark: string
+}
+
+// 一条进价变更历史快照（覆盖前的旧配置）。
+export type ChannelModelCostHistory = {
+  id: number
+  channel_id: number
+  model_name: string
+  cost_mode: CostMode
+  cost_ratio: number
+  input_price: number
+  output_price: number
+  remark: string
+  effective_time: number
+  created_time: number
 }
 
 export type GrossMarginReport = {
@@ -114,21 +131,62 @@ export async function deleteChannelCost(
 }
 
 // 报表按月读取跑批结果，month 形如 2026-11，不传则后端默认上一个月。
+// excludeUserIds 里的用户在后端就被剔除，汇总卡片也是过滤后的口径。
 export async function getGrossMarginReport(
   month: string,
   channelId?: number,
-  options?: { userId?: number; dimension?: GrossMarginDimension }
+  options?: {
+    userId?: number
+    dimension?: GrossMarginDimension
+    excludeUserIds?: number[]
+  }
 ): Promise<GrossMarginReport> {
+  const exclude = (options?.excludeUserIds ?? []).filter((id) => id > 0)
   const res = await api.get('/api/channel_cost/report', {
     params: {
       ...(month ? { month } : {}),
       ...(channelId ? { channel_id: channelId } : {}),
       ...(options?.userId ? { user_id: options.userId } : {}),
       ...(options?.dimension ? { dimension: options.dimension } : {}),
+      ...(exclude.length > 0 ? { exclude_user_ids: exclude.join(',') } : {}),
     },
   })
   requireServerSuccess(res.data)
   return res.data?.data as GrossMarginReport
+}
+
+// 进价变更历史：按「渠道 × 模型」查，新的在前。
+export async function getChannelCostHistory(
+  channelId: number,
+  modelName: string
+): Promise<ChannelModelCostHistory[]> {
+  const res = await api.get('/api/channel_cost/history', {
+    params: { channel_id: channelId, model_name: modelName },
+  })
+  requireServerSuccess(res.data)
+  return (res.data?.data ?? []) as ChannelModelCostHistory[]
+}
+
+export async function deleteChannelCostHistory(id: number): Promise<void> {
+  const res = await api.delete('/api/channel_cost/history', { params: { id } })
+  requireServerSuccess(res.data)
+}
+
+// 用户搜索：筛选栏和排除用户都要把用户名换成 ID。
+export async function searchUsersByKeyword(
+  keyword: string
+): Promise<{ id: number; username: string }[]> {
+  const res = await api.get('/api/user/search', {
+    params: { keyword, page_size: 10 },
+  })
+  requireServerSuccess(res.data)
+  const data = res.data?.data
+  const items = Array.isArray(data) ? data : data?.items
+  if (!Array.isArray(items)) return []
+  return items.map((item: { id?: number; username?: string }) => ({
+    id: Number(item?.id ?? 0),
+    username: String(item?.username ?? ''),
+  }))
 }
 
 // 已有跑批记录的月份，用于月份下拉。

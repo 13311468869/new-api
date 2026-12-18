@@ -67,6 +67,8 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	costRoute.GET("/report", controller.GetGrossMarginReport)
 	costRoute.GET("/report/months", controller.GetGrossMarginMonths)
 	costRoute.POST("/report/recompute", controller.RecomputeGrossMarginMonth)
+	costRoute.GET("/history", controller.GetChannelModelCostHistories)
+	costRoute.DELETE("/history", controller.DeleteChannelModelCostHistory)
 }
 
 var channelPermissionRoutes = []permissionRoute{

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,6 +65,9 @@ type GrossMarginRow struct {
 	UserId           int     `json:"user_id"`
 	Username         string  `json:"username"`
 	ModelName        string  `json:"model_name"`
+	SegmentStart     string  `json:"segment_start"`
+	SegmentEnd       string  `json:"segment_end"`
+	PriceWindowStart string  `json:"price_window_start"`
 	Requests         int64   `json:"requests"`
 	PromptTokens     int64   `json:"prompt_tokens"`
 	CompletionTokens int64   `json:"completion_tokens"`
@@ -101,11 +105,12 @@ type GrossMarginReport struct {
 
 // GrossMarginFilter 描述一次报表查询。
 type GrossMarginFilter struct {
-	Start     int64
-	End       int64
-	ChannelId int
-	UserId    int
-	Dimension string
+	Start          int64
+	End            int64
+	ChannelId      int
+	UserId         int
+	ExcludeUserIds []int
+	Dimension      string
 }
 
 // ComputeCostQuota 按 token 全价口径计算成本，供绝对单价模式和兜底场景使用。
@@ -151,6 +156,10 @@ type logCostAgg struct {
 	PromptTokens     int64   `json:"prompt_tokens"`
 	CompletionTokens int64   `json:"completion_tokens"`
 	RevenueQuota     int64   `json:"revenue_quota"`
+	// 时间段只来自月度表（跑批写入）；实时查询路径没有这段信息，留空。
+	SegmentStart     string `json:"segment_start"`
+	SegmentEnd       string `json:"segment_end"`
+	PriceWindowStart string `json:"price_window_start"`
 }
 
 // listQuotaForAgg 把实收复原成官方原价。
@@ -208,6 +217,9 @@ type marginAcc struct {
 	UserId           int
 	Username         string
 	ModelName        string
+	SegmentStart     string
+	SegmentEnd       string
+	PriceWindowStart string
 	Requests         int64
 	PromptTokens     int64
 	CompletionTokens int64
@@ -227,6 +239,9 @@ func (a *marginAcc) toRow() GrossMarginRow {
 		UserId:           a.UserId,
 		Username:         a.Username,
 		ModelName:        a.ModelName,
+		SegmentStart:     a.SegmentStart,
+		SegmentEnd:       a.SegmentEnd,
+		PriceWindowStart: a.PriceWindowStart,
 		Requests:         a.Requests,
 		PromptTokens:     a.PromptTokens,
 		CompletionTokens: a.CompletionTokens,
@@ -306,7 +321,21 @@ func grossMarginCacheKey(filter GrossMarginFilter) string {
 	if model.DB != nil {
 		dbKey = fmt.Sprintf("%p", model.DB)
 	}
-	return fmt.Sprintf("%s|%d|%d|%d|%d|%s", dbKey, filter.Start, filter.End, filter.ChannelId, filter.UserId, filter.Dimension)
+	return fmt.Sprintf("%s|%d|%d|%d|%d|%s|%s", dbKey, filter.Start, filter.End, filter.ChannelId, filter.UserId, filter.Dimension, excludeKeyPart(filter.ExcludeUserIds))
+}
+
+// excludeKeyPart 把排除名单排好序拼成稳定字符串，保证同一组名单顺序不同也没关系。
+func excludeKeyPart(ids []int) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	sorted := append([]int(nil), ids...)
+	sort.Ints(sorted)
+	parts := make([]string, 0, len(sorted))
+	for _, id := range sorted {
+		parts = append(parts, strconv.Itoa(id))
+	}
+	return strings.Join(parts, ",")
 }
 
 func cloneGrossMarginReport(r *GrossMarginReport) *GrossMarginReport {
@@ -382,6 +411,10 @@ func GetGrossMarginReportWithFilter(filter GrossMarginFilter) (*GrossMarginRepor
 	}
 	if filter.UserId > 0 {
 		query = query.Where("user_id = ?", filter.UserId)
+	}
+	if len(filter.ExcludeUserIds) > 0 {
+		// 排除名单不进汇总：被排掉的用户既不进行，也不参与 total_*。
+		query = query.Where("user_id NOT IN ?", filter.ExcludeUserIds)
 	}
 	if err := query.Group("channel_id, model_name, user_id, discount_ratio, group_ratio").Scan(&aggs).Error; err != nil {
 		return nil, err
@@ -540,27 +573,36 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 			}
 		}
 
-		apply(accFor(detail, marginKey(agg.ChannelId, agg.ModelName, agg.UserId), func() *marginAcc {
+		apply(accFor(detail, marginKey(agg.ChannelId, agg.ModelName, agg.UserId, agg.SegmentStart, agg.SegmentEnd, agg.PriceWindowStart), func() *marginAcc {
 			return &marginAcc{
-				ChannelId:   agg.ChannelId,
-				ChannelName: channelNames[agg.ChannelId],
-				UserId:      agg.UserId,
-				Username:    userNames[agg.UserId],
-				ModelName:   agg.ModelName,
+				ChannelId:        agg.ChannelId,
+				ChannelName:      channelNames[agg.ChannelId],
+				UserId:           agg.UserId,
+				Username:         userNames[agg.UserId],
+				ModelName:        agg.ModelName,
+				SegmentStart:     agg.SegmentStart,
+				SegmentEnd:       agg.SegmentEnd,
+				PriceWindowStart: agg.PriceWindowStart,
 			}
 		}))
-		apply(accFor(channelView, marginKey(agg.ChannelId, agg.ModelName), func() *marginAcc {
+		apply(accFor(channelView, marginKey(agg.ChannelId, agg.ModelName, agg.SegmentStart, agg.SegmentEnd, agg.PriceWindowStart), func() *marginAcc {
 			return &marginAcc{
-				ChannelId:   agg.ChannelId,
-				ChannelName: channelNames[agg.ChannelId],
-				ModelName:   agg.ModelName,
+				ChannelId:        agg.ChannelId,
+				ChannelName:      channelNames[agg.ChannelId],
+				ModelName:        agg.ModelName,
+				SegmentStart:     agg.SegmentStart,
+				SegmentEnd:       agg.SegmentEnd,
+				PriceWindowStart: agg.PriceWindowStart,
 			}
 		}))
-		apply(accFor(userView, marginKey(agg.UserId, agg.ModelName), func() *marginAcc {
+		apply(accFor(userView, marginKey(agg.UserId, agg.ModelName, agg.SegmentStart, agg.SegmentEnd, agg.PriceWindowStart), func() *marginAcc {
 			return &marginAcc{
-				UserId:    agg.UserId,
-				Username:  userNames[agg.UserId],
-				ModelName: agg.ModelName,
+				UserId:           agg.UserId,
+				Username:         userNames[agg.UserId],
+				ModelName:        agg.ModelName,
+				SegmentStart:     agg.SegmentStart,
+				SegmentEnd:       agg.SegmentEnd,
+				PriceWindowStart: agg.PriceWindowStart,
 			}
 		}))
 	}
@@ -616,7 +658,10 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 		if report.Items[i].UserId != report.Items[j].UserId {
 			return report.Items[i].UserId < report.Items[j].UserId
 		}
-		return report.Items[i].ModelName < report.Items[j].ModelName
+		if report.Items[i].ModelName != report.Items[j].ModelName {
+			return report.Items[i].ModelName < report.Items[j].ModelName
+		}
+		return report.Items[i].SegmentStart < report.Items[j].SegmentStart
 	})
 
 	uncoveredSet := make(map[string]bool)
@@ -631,4 +676,36 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 	sort.Strings(report.UncoveredModels)
 
 	return report
+}
+
+// normalizeSegmentValue 把时间段列统一成「2006-01-02 15:04」的可读字符串。
+//
+// 这一列在不同部署里可能是 BIGINT（unix 秒）也可能是 DATETIME，
+// 读出来一律是字符串，所以按内容判断：纯数字当时戳，其余按常见时间格式解析。
+// 解析不出来就原样截断返回，宁可显示得丑一点，也不要把数据吞掉。
+func normalizeSegmentValue(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "0000-00-00") {
+		return ""
+	}
+	if sec, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if sec <= 0 {
+			return ""
+		}
+		return time.Unix(sec, 0).In(time.Local).Format("2006-01-02 15:04")
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02 15:04",
+	} {
+		if t, err := time.ParseInLocation(layout, trimmed, time.Local); err == nil {
+			return t.Format("2006-01-02 15:04")
+		}
+	}
+	if len(trimmed) >= 16 {
+		return trimmed[:16]
+	}
+	return trimmed
 }

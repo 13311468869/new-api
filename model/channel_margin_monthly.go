@@ -1,6 +1,9 @@
 package model
 
 import (
+	"strings"
+	"time"
+
 	"gorm.io/gorm"
 )
 
@@ -94,6 +97,9 @@ func GetChannelMarginMonthlyRows(month string) ([]ChannelMarginMonthly, error) {
 
 // ReplaceChannelMarginMonthlyRows 用一次跑批的结果整体替换某个月的明细。
 // 先删后插放在一个事务里，避免报表读到半个月的中间态。
+//
+// 库里带时间段三列时（ai 版跑批的表结构），这里按「整月一个价格窗口」补上，
+// 保证重算之后时间段列不会变空；没有这三列的库照旧写入。
 func ReplaceChannelMarginMonthlyRows(month string, rows []ChannelMarginMonthly) error {
 	if month == "" {
 		return nil
@@ -105,8 +111,112 @@ func ReplaceChannelMarginMonthlyRows(month string, rows []ChannelMarginMonthly) 
 		if len(rows) == 0 {
 			return nil
 		}
-		return tx.CreateInBatches(&rows, 500).Error
+		payload := monthlyRowsPayload(month, rows)
+		return tx.Table(marginSegmentTableName).CreateInBatches(payload, 500).Error
 	})
+}
+
+// monthlyRowBase 是 channel_margin_monthly 的公共列。
+type monthlyRowBase struct {
+	Month            string  `gorm:"column:month"`
+	ChannelId        int     `gorm:"column:channel_id"`
+	ChannelName      string  `gorm:"column:channel_name"`
+	UserId           int     `gorm:"column:user_id"`
+	Username         string  `gorm:"column:username"`
+	ModelName        string  `gorm:"column:model_name"`
+	DiscountRatio    float64 `gorm:"column:discount_ratio"`
+	GroupRatio       float64 `gorm:"column:group_ratio"`
+	Requests         int64   `gorm:"column:requests"`
+	PromptTokens     int64   `gorm:"column:prompt_tokens"`
+	CompletionTokens int64   `gorm:"column:completion_tokens"`
+	RevenueQuota     int64   `gorm:"column:revenue_quota"`
+	ListQuota        float64 `gorm:"column:list_quota"`
+	ComputedAt       int64   `gorm:"column:computed_at"`
+}
+
+type monthlyRowIntSegment struct {
+	Base             monthlyRowBase `gorm:"embedded"`
+	SegmentStart     int64          `gorm:"column:segment_start"`
+	SegmentEnd       int64          `gorm:"column:segment_end"`
+	PriceWindowStart int64          `gorm:"column:price_window_start"`
+}
+
+type monthlyRowTimeSegment struct {
+	Base             monthlyRowBase `gorm:"embedded"`
+	SegmentStart     string         `gorm:"column:segment_start"`
+	SegmentEnd       string         `gorm:"column:segment_end"`
+	PriceWindowStart string         `gorm:"column:price_window_start"`
+}
+
+func baseOf(row ChannelMarginMonthly, month string) monthlyRowBase {
+	return monthlyRowBase{
+		Month:            row.Month,
+		ChannelId:        row.ChannelId,
+		ChannelName:      row.ChannelName,
+		UserId:           row.UserId,
+		Username:         row.Username,
+		ModelName:        row.ModelName,
+		DiscountRatio:    row.DiscountRatio,
+		GroupRatio:       row.GroupRatio,
+		Requests:         row.Requests,
+		PromptTokens:     row.PromptTokens,
+		CompletionTokens: row.CompletionTokens,
+		RevenueQuota:     row.RevenueQuota,
+		ListQuota:        row.ListQuota,
+		ComputedAt:       row.ComputedAt,
+	}
+}
+
+// monthlyRowsPayload 按库里的时间段列类型构造插入载荷。
+func monthlyRowsPayload(month string, rows []ChannelMarginMonthly) any {
+	start, end, ok := monthBounds(month)
+	if !ok {
+		payload := make([]monthlyRowBase, 0, len(rows))
+		for _, row := range rows {
+			payload = append(payload, baseOf(row, month))
+		}
+		return &payload
+	}
+	kind, startVal, endVal, windowVal, hasSeg := SegmentWriteValues(start, end)
+	if !hasSeg {
+		payload := make([]monthlyRowBase, 0, len(rows))
+		for _, row := range rows {
+			payload = append(payload, baseOf(row, month))
+		}
+		return &payload
+	}
+	switch kind {
+	case segmentKindInt:
+		payload := make([]monthlyRowIntSegment, 0, len(rows))
+		for _, row := range rows {
+			payload = append(payload, monthlyRowIntSegment{
+				Base:             baseOf(row, month),
+				SegmentStart:     startVal.(int64),
+				SegmentEnd:       endVal.(int64),
+				PriceWindowStart: windowVal.(int64),
+			})
+		}
+		return &payload
+	default:
+		payload := make([]monthlyRowTimeSegment, 0, len(rows))
+		for _, row := range rows {
+			payload = append(payload, monthlyRowTimeSegment{
+				Base:             baseOf(row, month),
+				SegmentStart:     startVal.(string),
+				SegmentEnd:       endVal.(string),
+				PriceWindowStart: windowVal.(string),
+			})
+		}
+		return &payload
+	}
+}
+
+func monthBounds(month string) (int64, int64, bool) {
+	t, err := time.ParseInLocation("2006-01", strings.TrimSpace(month), time.Local)
+	if err != nil {
+		return 0, 0, false
+	}
+	return t.Unix(), t.AddDate(0, 1, 0).Unix(), true
 }
 
 // ClearChannelMarginMonthly 清掉某个月的明细（跑批重算前使用）。

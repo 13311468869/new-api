@@ -4,6 +4,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+
 	"gorm.io/gorm"
 )
 
@@ -73,6 +75,9 @@ func UpsertChannelModelCost(c *ChannelModelCost) error {
 	if err != nil {
 		return err
 	}
+	// 覆盖之前先把旧配置留档，页面上的「历史」才有东西可看。
+	// 必须在赋值之前留：这里要存的是「被替换掉的那份」。
+	recordChannelModelCostHistory(&existing)
 	existing.CostMode = c.CostMode
 	existing.CostRatio = c.CostRatio
 	existing.InputPrice = c.InputPrice
@@ -81,6 +86,70 @@ func UpsertChannelModelCost(c *ChannelModelCost) error {
 	existing.UpdatedTime = c.UpdatedTime
 	c.Id = existing.Id
 	return DB.Save(&existing).Error
+}
+
+// ChannelModelCostHistory 记录一次进价配置的变更快照。
+//
+// 表 channel_model_cost_histories 在 ai 版里就已经存在，所以这里刻意不把它加进
+// AutoMigrate：线上表结构是既成事实，由运行时读写，启动时不去改它。
+type ChannelModelCostHistory struct {
+	Id            int64   `json:"id" gorm:"primaryKey"`
+	ChannelId     int     `json:"channel_id"`
+	ModelName     string  `json:"model_name"`
+	CostMode      string  `json:"cost_mode"`
+	CostRatio     float64 `json:"cost_ratio"`
+	InputPrice    float64 `json:"input_price"`
+	OutputPrice   float64 `json:"output_price"`
+	Remark        string  `json:"remark"`
+	EffectiveTime int64   `json:"effective_time"`
+	CreatedTime   int64   `json:"created_time"`
+}
+
+func (ChannelModelCostHistory) TableName() string {
+	return "channel_model_cost_histories"
+}
+
+// recordChannelModelCostHistory 把即将被覆盖的旧配置写进历史表。
+// 写失败只记日志：历史是附加信息，不能因为它把进价保存挡住。
+func recordChannelModelCostHistory(prev *ChannelModelCost) {
+	if prev == nil || prev.Id <= 0 {
+		return
+	}
+	entry := &ChannelModelCostHistory{
+		ChannelId:     prev.ChannelId,
+		ModelName:     prev.ModelName,
+		CostMode:      prev.CostMode,
+		CostRatio:     prev.CostRatio,
+		InputPrice:    prev.InputPrice,
+		OutputPrice:   prev.OutputPrice,
+		Remark:        prev.Remark,
+		EffectiveTime: prev.UpdatedTime,
+		CreatedTime:   common.GetTimestamp(),
+	}
+	if err := DB.Create(entry).Error; err != nil {
+		common.SysError(common.LogText("进价历史写入失败 channel=%d model=%s: %v", prev.ChannelId, prev.ModelName, err))
+	}
+}
+
+// ListChannelModelCostHistories 返回某个「渠道 × 模型」的进价变更历史，新的在前。
+func ListChannelModelCostHistories(channelId int, modelName string) ([]ChannelModelCostHistory, error) {
+	if channelId <= 0 || modelName == "" {
+		return nil, errors.New("参数无效")
+	}
+	items := make([]ChannelModelCostHistory, 0, 16)
+	err := DB.Where("channel_id = ? AND model_name = ?", channelId, modelName).
+		Order("id DESC").
+		Limit(200).
+		Find(&items).Error
+	return items, err
+}
+
+// DeleteChannelModelCostHistory 删掉一条历史快照。
+func DeleteChannelModelCostHistory(id int64) error {
+	if id <= 0 {
+		return errors.New("历史记录 ID 无效")
+	}
+	return DB.Where("id = ?", id).Delete(&ChannelModelCostHistory{}).Error
 }
 
 func GetChannelModelCosts(channelId int) ([]ChannelModelCost, error) {

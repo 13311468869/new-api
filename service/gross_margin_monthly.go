@@ -279,7 +279,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 //
 // 读表只做内存聚合，不再扫日志库，打开页面是毫秒级。
 // 成本用当前进价配置现算，所以管理员改进价后不需要等下一次跑批。
-func GetMonthlyMarginReport(month, dimension string, channelId, userId int) (*GrossMarginReport, error) {
+//
+// excludeUserIds 里的用户在进内存聚合前就被剔除，因此汇总卡片也是过滤后的口径。
+func GetMonthlyMarginReport(month, dimension string, channelId, userId int, excludeUserIds []int) (*GrossMarginReport, error) {
 	month = strings.TrimSpace(month)
 	if month == "" {
 		month = PreviousMonthKey(time.Now())
@@ -298,6 +300,14 @@ func GetMonthlyMarginReport(month, dimension string, channelId, userId int) (*Gr
 	if err != nil {
 		return nil, err
 	}
+	// 时间段三列不在 ChannelMarginMonthly 上（避免 AutoMigrate 改线上表），单独读一次。
+	segments := model.GetChannelMarginMonthlySegments(month)
+	excluded := make(map[int]bool, len(excludeUserIds))
+	for _, id := range excludeUserIds {
+		if id > 0 {
+			excluded[id] = true
+		}
+	}
 
 	aggs := make([]logCostAgg, 0, len(rows))
 	for _, row := range rows {
@@ -307,6 +317,10 @@ func GetMonthlyMarginReport(month, dimension string, channelId, userId int) (*Gr
 		if userId > 0 && row.UserId != userId {
 			continue
 		}
+		if excluded[row.UserId] {
+			continue
+		}
+		seg := segments[row.Id]
 		aggs = append(aggs, logCostAgg{
 			ChannelId:        row.ChannelId,
 			ModelName:        row.ModelName,
@@ -317,15 +331,19 @@ func GetMonthlyMarginReport(month, dimension string, channelId, userId int) (*Gr
 			PromptTokens:     row.PromptTokens,
 			CompletionTokens: row.CompletionTokens,
 			RevenueQuota:     row.RevenueQuota,
+			SegmentStart:     normalizeSegmentValue(seg.SegmentStart),
+			SegmentEnd:       normalizeSegmentValue(seg.SegmentEnd),
+			PriceWindowStart: normalizeSegmentValue(seg.PriceWindowStart),
 		})
 	}
 
 	report := buildGrossMarginReport(GrossMarginFilter{
-		Start:     start,
-		End:       end,
-		ChannelId: channelId,
-		UserId:    userId,
-		Dimension: dimension,
+		Start:          start,
+		End:            end,
+		ChannelId:      channelId,
+		UserId:         userId,
+		ExcludeUserIds: excludeUserIds,
+		Dimension:      dimension,
 	}, aggs)
 	report.Month = month
 
