@@ -2579,6 +2579,8 @@
     "Explicit cache storage charges": "Phí lưu trữ bộ nhớ đệm tường minh",
     "Export": "Xuất",
     "Export logs": "Xuất nhật ký",
+    "Download CSV": "Tải CSV",
+    "Export finished, {{count}} logs ready to download": "Xuất xong, {{count}} bản ghi sẵn sàng tải xuống",
     "Export snapshot": "Xuất bản chụp",
     "Exported {{count}} logs": "Đã xuất {{count}} bản ghi nhật ký",
     "Expose ratio API": "Cung cấp API tỷ lệ",

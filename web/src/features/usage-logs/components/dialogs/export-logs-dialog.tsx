@@ -17,24 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { getRouteApi } from '@tanstack/react-router'
-import { Loader2 } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { Download, Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
-import dayjs from '@/lib/dayjs'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import { exportLogs } from '../../api'
-import {
-  downloadCsv,
-  getLogCsvHeader,
-  getLogCsvRow,
-  toCsvLine,
-} from '../../lib/export'
+import { createLogExportTask, getLogExportTask } from '../../api'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
 import { useLogsViewScope } from '../usage-logs-provider'
@@ -42,11 +35,15 @@ import { useLogsViewScope } from '../usage-logs-provider'
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 const DAY_MS = 24 * 60 * 60 * 1000
 const DEFAULT_MAX_RANGE_DAYS = 365
+const POLL_INTERVAL_MS = 2000
+
+type ExportPhase = 'idle' | 'running' | 'done' | 'failed'
 
 /**
- * Export button for the common logs page. It asks for the time range, then
- * downloads the logs of the current view with the page's other filters as a
- * CSV file. Administrators in the all-users view export every user's logs.
+ * Export button for the common logs page. It asks for a time range, queues a
+ * background task on the server, then polls its progress and finally hands the
+ * user a download link. The browser never holds the whole CSV in memory, which
+ * is what used to freeze the page on big ranges.
  */
 export function ExportLogsDialog() {
   const { t } = useTranslation()
@@ -55,8 +52,20 @@ export function ExportLogsDialog() {
   const { status } = useStatus()
   const [open, setOpen] = useState(false)
   const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
-  const [exportedCount, setExportedCount] = useState<number | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
+  const [phase, setPhase] = useState<ExportPhase>('idle')
+  const [processed, setProcessed] = useState(0)
+  const [downloadUrl, setDownloadUrl] = useState('')
+  const [note, setNote] = useState<string | null>(null)
+  const timerRef = useRef<number | null>(null)
+
+  const stopPolling = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => stopPolling, [stopPolling])
 
   if (!canManageScope && status?.log_export_enabled === false) return null
 
@@ -73,9 +82,41 @@ export function ExportLogsDialog() {
       })
     }
   }
-  const exporting = exportedCount !== null
+  const exporting = phase === 'running'
   const canExport =
     startMs !== undefined && endMs !== undefined && !rangeError && !exporting
+
+  const poll = useCallback(
+    (taskId: string) => {
+      stopPolling()
+      const tick = async () => {
+        try {
+          const task = await getLogExportTask(taskId)
+          if (task.status === 'succeeded') {
+            setPhase('done')
+            setProcessed(task.rows)
+            setDownloadUrl(task.download_url)
+            setNote(null)
+            return
+          }
+          if (task.status === 'failed') {
+            setPhase('failed')
+            setNote(task.error || t('Failed to export logs'))
+            toast.error(t('Failed to export logs'))
+            return
+          }
+          setProcessed(task.processed)
+          timerRef.current = window.setTimeout(tick, POLL_INTERVAL_MS)
+        } catch (error) {
+          setPhase('failed')
+          setNote(t('Failed to export logs'))
+          handleServerError(error, t('Failed to export logs'))
+        }
+      }
+      void tick()
+    },
+    [stopPolling, t]
+  )
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
@@ -88,53 +129,53 @@ export function ExportLogsDialog() {
           ? new Date(searchParams.endTime)
           : defaults.end,
       })
+      setPhase('idle')
+      setProcessed(0)
+      setDownloadUrl('')
+      setNote(null)
     } else {
-      abortRef.current?.abort()
+      // 关闭对话框只停止轮询；后台任务继续跑，重新打开再点导出即可查看进度。
+      stopPolling()
     }
     setOpen(nextOpen)
   }
 
   const handleExport = async () => {
     if (!range.start || !range.end) return
-    const controller = new AbortController()
-    abortRef.current = controller
-    const lines = [toCsvLine(getLogCsvHeader(isAdminView, t))]
-    setExportedCount(0)
+    setPhase('running')
+    setProcessed(0)
+    setDownloadUrl('')
+    setNote(null)
     try {
-      const count = await exportLogs(
-        {
-          ...buildApiParams({
-            page: 1,
-            pageSize: 1,
-            searchParams,
-            isAdmin: isAdminView,
-          }),
-          p: undefined,
-          page_size: undefined,
-          start_timestamp: Math.floor(range.start.getTime() / 1000),
-          end_timestamp: Math.floor(range.end.getTime() / 1000),
-        },
-        isAdminView,
-        {
-          signal: controller.signal,
-          onLog: (log) => {
-            lines.push(toCsvLine(getLogCsvRow(log, isAdminView, t)))
-            if (lines.length % 500 === 0) setExportedCount(lines.length - 1)
-          },
-        }
-      )
-      downloadCsv(
-        `usage-logs-${dayjs(range.start).format('YYYYMMDD')}-${dayjs(range.end).format('YYYYMMDD')}.csv`,
-        lines
-      )
-      toast.success(t('Exported {{count}} logs', { count }))
-      setOpen(false)
+      const params = {
+        ...buildApiParams({
+          page: 1,
+          pageSize: 1,
+          searchParams,
+          isAdmin: isAdminView,
+        }),
+        p: undefined,
+        page_size: undefined,
+        start_timestamp: Math.floor(range.start.getTime() / 1000),
+        end_timestamp: Math.floor(range.end.getTime() / 1000),
+      }
+      const task = await createLogExportTask(params, isAdminView)
+      if (task.status === 'succeeded' && task.download_url) {
+        setPhase('done')
+        setProcessed(task.rows)
+        setDownloadUrl(task.download_url)
+        return
+      }
+      poll(task.task_id)
     } catch (error) {
+      setPhase('failed')
       handleServerError(error, t('Failed to export logs'))
-    } finally {
-      abortRef.current = null
-      setExportedCount(null)
     }
+  }
+
+  const handleDownload = () => {
+    if (!downloadUrl) return
+    window.location.href = downloadUrl
   }
 
   return (
@@ -159,17 +200,24 @@ export function ExportLogsDialog() {
             variant='outline'
             onClick={() => handleOpenChange(false)}
           >
-            {t('Cancel')}
+            {t('Close')}
           </Button>
-          <Button
-            type='button'
-            onClick={handleExport}
-            disabled={!canExport}
-            aria-busy={exporting}
-          >
-            {exporting && <Loader2 className='animate-spin' />}
-            {t('Export')}
-          </Button>
+          {phase === 'done' ? (
+            <Button type='button' onClick={handleDownload}>
+              <Download className='size-4' />
+              {t('Download CSV')}
+            </Button>
+          ) : (
+            <Button
+              type='button'
+              onClick={handleExport}
+              disabled={!canExport}
+              aria-busy={exporting}
+            >
+              {exporting && <Loader2 className='animate-spin' />}
+              {t('Export')}
+            </Button>
+          )}
         </>
       }
     >
@@ -186,9 +234,17 @@ export function ExportLogsDialog() {
         )}
         {exporting && (
           <p aria-live='polite' className='text-muted-foreground text-sm'>
-            {t('Exported {{count}} logs', { count: exportedCount })}
+            {t('Exported {{count}} logs', { count: processed })}
           </p>
         )}
+        {phase === 'done' && (
+          <p aria-live='polite' className='text-sm'>
+            {t('Export finished, {{count}} logs ready to download', {
+              count: processed,
+            })}
+          </p>
+        )}
+        {note && <p className='text-destructive text-sm'>{note}</p>}
       </div>
     </Dialog>
   )

@@ -142,6 +142,51 @@ export async function exportLogs(
   return result.data?.count ?? 0
 }
 
+/** One background export job as the server reports it. */
+export type LogExportTask = {
+  task_id: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  processed: number
+  total: number
+  rows: number
+  size: number
+  error: string
+  download_url: string
+}
+
+/**
+ * Queue a background export of the logs matching params. The server writes the
+ * CSV to disk and returns a task id; the caller polls getLogExportTask and then
+ * downloads the finished file. This keeps the browser from buffering millions
+ * of rows. A 200 with success:false carries the already running task so the
+ * caller can keep watching instead of failing.
+ */
+export async function createLogExportTask(
+  params: GetLogsParams,
+  isAdmin: boolean
+): Promise<LogExportTask> {
+  const queryParams = buildQueryParams(
+    params as unknown as Record<string, unknown>
+  )
+  const path = `${buildApiPath('/api/log', isAdmin)}/export/task`
+  const res = await api.post(`${path}?${queryParams}`)
+  const body = res.data as
+    | { success?: boolean; data?: LogExportTask; message?: string }
+    | undefined
+  if (body?.success === false) {
+    if (body.data?.task_id) return body.data
+    throw createServerError(body ?? { status: res.status })
+  }
+  if (!body?.data) throw createServerError(body ?? { status: res.status })
+  return body.data
+}
+
+/** Read the current state of an export task. */
+export async function getLogExportTask(taskId: string): Promise<LogExportTask> {
+  const res = await api.get(`/api/log/export/task/${taskId}`)
+  return res.data.data as LogExportTask
+}
+
 export async function getUserInfo(
   userId: number
 ): Promise<{ success: boolean; message?: string; data?: UserInfo }> {

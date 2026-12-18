@@ -2579,6 +2579,8 @@
     "Explicit cache storage charges": "Explicit cache storage charges",
     "Export": "Export",
     "Export logs": "Export logs",
+    "Download CSV": "Download CSV",
+    "Export finished, {{count}} logs ready to download": "Export finished, {{count}} logs ready to download",
     "Export snapshot": "Export snapshot",
     "Exported {{count}} logs": "Exported {{count}} logs",
     "Expose ratio API": "Expose ratio API",

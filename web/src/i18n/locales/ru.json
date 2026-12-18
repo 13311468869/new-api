@@ -2579,6 +2579,8 @@
     "Explicit cache storage charges": "Стоимость хранения явного кеша",
     "Export": "Экспорт",
     "Export logs": "Экспорт журналов",
+    "Download CSV": "Скачать CSV",
+    "Export finished, {{count}} logs ready to download": "Экспорт завершён, {{count}} записей готовы к скачиванию",
     "Export snapshot": "Экспорт снимка",
     "Exported {{count}} logs": "Экспортировано записей: {{count}}",
     "Expose ratio API": "Интерфейс экспонирования коэффициента",
