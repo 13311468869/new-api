@@ -234,6 +234,8 @@ export const channelFormSchema = z
         'Status code mapping must use valid HTTP status codes'
       ),
     tag: z.string().optional(),
+    /** 归属的上游资源；null 表示不归属任何上游。 */
+    upstream_id: z.number().nullish(),
     remark: z
       .string()
       .max(255, 'Remark must be less than 255 characters')
@@ -461,6 +463,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   status_code_mapping: '',
   tag: '',
   remark: '',
+  upstream_id: null,
   setting: '',
   param_override: '',
   header_override: '',
@@ -657,6 +660,7 @@ export function transformChannelToFormDefaults(
     status_code_mapping: channel.status_code_mapping || '',
     tag: channel.tag || '',
     remark: channel.remark || '',
+    upstream_id: channel.upstream_id ?? null,
     setting: channel.setting || '',
     param_override: channel.param_override || '',
     header_override: channel.header_override || '',
@@ -955,6 +959,7 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     status_code_mapping: formData.status_code_mapping || null,
     tag: formData.tag || null,
     remark: formData.remark || '',
+    upstream_id: formData.upstream_id ?? null,
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
     header_override: formData.header_override || null,
@@ -1002,6 +1007,7 @@ export function transformFormDataToUpdatePayload(
     status_code_mapping: formData.status_code_mapping || null,
     tag: formData.tag || null,
     remark: formData.remark || '',
+    upstream_id: formData.upstream_id ?? null,
     setting: buildSettingJSON(formData),
     param_override: formData.param_override || null,
     header_override: formData.header_override || null,

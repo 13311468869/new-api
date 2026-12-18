@@ -93,6 +93,11 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
+import { getUpstreamResources } from '@/features/upstreams/api'
+import {
+  UPSTREAM_QUERY_KEY,
+  UpstreamManagerDialog,
+} from '@/features/upstreams/upstream-manager-dialog'
 import {
   Sheet,
   SheetClose,
@@ -617,6 +622,14 @@ export function ChannelMutateDrawer({
   const { data: prefillGroupsData } = useQuery({
     queryKey: ['prefill_groups', 'model'],
     queryFn: async () => requireServerSuccess(await getPrefillGroups('model')),
+    enabled: open && !showProviderPicker,
+  })
+
+  // 上游资源列表：一个上游账号下可以挂多个渠道
+  const [upstreamManagerOpen, setUpstreamManagerOpen] = useState(false)
+  const { data: upstreamList, refetch: refetchUpstreams } = useQuery({
+    queryKey: UPSTREAM_QUERY_KEY,
+    queryFn: getUpstreamResources,
     enabled: open && !showProviderPicker,
   })
 
@@ -2171,6 +2184,52 @@ export function ChannelMutateDrawer({
         status={configuration.blocks.internalNotes}
         icon={<FileText className='h-3.5 w-3.5' />}
         iconTone='chart-3'
+      />
+      <FormField
+        control={form.control}
+        name='upstream_id'
+        render={({ field }) => (
+          <FormItem>
+            <FormLabel>{t('Upstream Resource')}</FormLabel>
+            <div className='flex items-center gap-2'>
+              <FormControl>
+                <Select
+                  disabled={sensitiveLocked}
+                  items={[
+                    { value: 'none', label: t('Not bound') },
+                    ...(upstreamList ?? []).map((item) => ({
+                      value: String(item.id),
+                      label: item.name,
+                    })),
+                  ]}
+                  value={field.value ? String(field.value) : 'none'}
+                  onValueChange={(value) =>
+                    field.onChange(value === 'none' ? null : Number(value))
+                  }
+                />
+              </FormControl>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => setUpstreamManagerOpen(true)}
+              >
+                {t('Manage')}
+              </Button>
+            </div>
+            <FormDescription>
+              {t('One upstream account can own multiple channels')}
+            </FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+      <UpstreamManagerDialog
+        open={upstreamManagerOpen}
+        onOpenChange={setUpstreamManagerOpen}
+        onChanged={() => {
+          void refetchUpstreams()
+        }}
       />
       <div className='grid gap-4 sm:grid-cols-2'>
         <FormField
