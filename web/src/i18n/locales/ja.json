@@ -2907,7 +2907,7 @@
     "Filter by model name...": "モデル名でフィルター...",
     "Filter by model...": "モデルでフィルタリング...",
     "Filter by name or ID...": "名前またはIDでフィルター...",
-    "Filter by name, ID, or key...": "名前、ID、またはキーでフィルター...",
+    "Filter by name, ID, or key...": "名前、ID、キー、または備考でフィルター...",
     "Filter by name...": "名前でフィルター...",
     "Filter by node": "ノードでフィルター",
     "Filter by price field": "価格フィールドでフィルター",
