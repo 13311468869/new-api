@@ -342,6 +342,8 @@ func migrateDB() error {
 	err := DB.AutoMigrate(
 		&Channel{},
 		&ChannelModelCost{},
+		&BailianApiKey{},
+		&BailianTaskLog{},
 		&Token{},
 		&User{},
 		&UserSession{},

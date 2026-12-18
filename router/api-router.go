@@ -29,6 +29,19 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
+		// 官方 Key 管理（阿里云百炼）
+		bailianRoute := apiRouter.Group("/bailian")
+		bailianRoute.Use(middleware.AdminAuth())
+		{
+			bailianRoute.GET("/overview", controller.GetBailianOverview)
+			bailianRoute.GET("/settings", controller.GetBailianSettings)
+			bailianRoute.PUT("/settings", controller.UpdateBailianSettings)
+			bailianRoute.POST("/keys", controller.UpsertBailianKey)
+			bailianRoute.POST("/keys/import", controller.ImportBailianKeys)
+			bailianRoute.DELETE("/keys/:key_id", controller.DeleteBailianKey)
+			bailianRoute.GET("/key-options", controller.GetBailianKeyOptions)
+			bailianRoute.GET("/tasks", controller.GetBailianTasks)
+		}
 		apiRouter.GET("/notice", controller.GetNotice)
 		apiRouter.GET("/user-agreement", controller.GetUserAgreement)
 		apiRouter.GET("/privacy-policy", controller.GetPrivacyPolicy)
