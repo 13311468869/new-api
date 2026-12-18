@@ -346,6 +346,12 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/self", middleware.UserAuth(), controller.GetUserLogs)
 		logRoute.GET("/export", middleware.AdminAuth(), controller.ExportAllLogs)
 		logRoute.GET("/self/export", middleware.UserAuth(), controller.ExportUserLogs)
+		// 异步导出：入队任务 → 后台生成 CSV → 一次性 key 直接下载文件，
+		// 浏览器全程只接收字节，不再在内存里拼整份 CSV。
+		logRoute.POST("/export/task", middleware.AdminAuth(), controller.CreateLogExportTask)
+		logRoute.POST("/self/export/task", middleware.UserAuth(), controller.CreateUserLogExportTask)
+		logRoute.GET("/export/task/:task_id", middleware.UserAuth(), controller.GetLogExportTask)
+		logRoute.GET("/export/task/:task_id/download", middleware.UserAuth(), controller.DownloadLogExportTask)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimit(), controller.SearchUserLogs)
 		logRoute.GET("/payload", middleware.UserAuth(), middleware.DisableCache(), controller.GetLogRequestPayload)
 

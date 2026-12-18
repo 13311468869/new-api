@@ -26,6 +26,7 @@ const (
 	SystemTaskTypeAsyncTaskPoll  = "async_task_poll"
 	SystemTaskTypeChannelBalance = "channel_balance"
 	SystemTaskTypeChannelMargin  = "channel_margin_monthly"
+	SystemTaskTypeLogExport      = "log_export"
 	SystemTaskTypeCleanup        = "system_task_cleanup"
 
 	systemTaskCleanupBatchSize = 500
@@ -568,6 +569,10 @@ func (task *SystemTask) DecodePayload(v any) error {
 
 func (task *SystemTask) DecodeState(v any) error {
 	return decodeSystemTaskJSONString(task.State, v)
+}
+
+func (task *SystemTask) DecodeResult(v any) error {
+	return decodeSystemTaskJSONString(task.Result, v)
 }
 
 func (task *SystemTask) ToResponse() SystemTaskResponse {
