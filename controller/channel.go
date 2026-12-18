@@ -187,17 +187,6 @@ func buildChannelListQuery(group string, statusFilter int, typeFilter int) *gorm
 	return query
 }
 
-// applyChannelUpstreamFilter 按上游资源筛选渠道；upstreamId 为 0 表示只看未归属渠道。
-func applyChannelUpstreamFilter(query *gorm.DB, upstreamId int) *gorm.DB {
-	if upstreamId > 0 {
-		return query.Where("upstream_id = ?", upstreamId)
-	}
-	if upstreamId == 0 {
-		return query.Where("upstream_id IS NULL")
-	}
-	return query
-}
-
 func GetChannelOps(c *gin.Context) {
 	snapshot := model.CurrentRequestPolicy()
 	automaticDisable, source := snapshot.AutoDisable, "global"
@@ -249,24 +238,17 @@ func GetAllChannels(c *gin.Context) {
 			typeFilter = t
 		}
 	}
-	// 上游资源筛选：不传为不限；0 表示只看未归属渠道。
-	upstreamFilter := -1
-	if upstreamStr := c.Query("upstream_id"); upstreamStr != "" {
-		if v, err := strconv.Atoi(upstreamStr); err == nil {
-			upstreamFilter = v
-		}
-	}
 
 	var total int64
 
 	if enableTagMode {
-		tags, err := model.GetPaginatedChannelTags(applyChannelUpstreamFilter(buildChannelListQuery(groupFilter, statusFilter, typeFilter), upstreamFilter), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 		if err != nil {
 			common.SysError(common.LogText("failed to get paginated tags: %s", err.Error()))
 			common.ApiErrorT(c, "Failed to fetch tags. Please try again later")
 			return
 		}
-		total, err = model.CountChannelTags(applyChannelUpstreamFilter(buildChannelListQuery(groupFilter, statusFilter, typeFilter), upstreamFilter))
+		total, err = model.CountChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter))
 		if err != nil {
 			common.SysError(common.LogText("failed to count tags: %s", err.Error()))
 			common.ApiErrorT(c, "Failed to count tags. Please try again later")
@@ -277,7 +259,7 @@ func GetAllChannels(c *gin.Context) {
 				continue
 			}
 			var tagChannels []*model.Channel
-			err := sortOptions.Apply(applyChannelUpstreamFilter(buildChannelListQuery(groupFilter, statusFilter, typeFilter), upstreamFilter).Where("tag = ?", *tag)).
+			err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter).Where("tag = ?", *tag)).
 				Omit("key").
 				Find(&tagChannels).Error
 			if err != nil {
@@ -288,13 +270,13 @@ func GetAllChannels(c *gin.Context) {
 			channelData = append(channelData, tagChannels...)
 		}
 	} else {
-		if err := applyChannelUpstreamFilter(buildChannelListQuery(groupFilter, statusFilter, typeFilter), upstreamFilter).Count(&total).Error; err != nil {
+		if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter).Count(&total).Error; err != nil {
 			common.SysError(common.LogText("failed to count channels: %s", err.Error()))
 			common.ApiErrorT(c, "Failed to count channels. Please try again later")
 			return
 		}
 
-		err := sortOptions.Apply(applyChannelUpstreamFilter(buildChannelListQuery(groupFilter, statusFilter, typeFilter), upstreamFilter)).
+		err := sortOptions.Apply(buildChannelListQuery(groupFilter, statusFilter, typeFilter)).
 			Limit(pageInfo.GetPageSize()).
 			Offset(pageInfo.GetStartIdx()).
 			Omit("key").
@@ -1462,29 +1444,6 @@ func UpdateChannel(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
-	}
-	// 上游归属单独写入：Channel.Update 用结构体更新会跳过 nil，置空需要显式写。
-	if rawUpstream, ok := requestData["upstream_id"]; ok {
-		var upstreamId *int
-		if rawUpstream != nil {
-			switch v := rawUpstream.(type) {
-			case float64:
-				id := int(v)
-				if id > 0 {
-					upstreamId = &id
-				}
-			case int:
-				if v > 0 {
-					id := v
-					upstreamId = &id
-				}
-			}
-		}
-		if err := model.SetChannelUpstream(channel.Id, upstreamId); err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		channel.UpstreamId = upstreamId
 	}
 	model.InitChannelCache()
 	if proxyChanged {

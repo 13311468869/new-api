@@ -89,8 +89,6 @@ export const channelSchema = z.object({
   auto_ban: z.number().nullish(),
   other_info: z.string().default(''),
   tag: z.string().nullish(),
-  /** 归属的上游资源 id；null 表示未归属。 */
-  upstream_id: z.number().nullish(),
   setting: z.string().nullish(),
   param_override: z.string().nullish(),
   header_override: z.string().nullish(),

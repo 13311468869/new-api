@@ -67,16 +67,6 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	costRoute.GET("/report", controller.GetGrossMarginReport)
 	costRoute.GET("/report/months", controller.GetGrossMarginMonths)
 	costRoute.POST("/report/recompute", controller.RecomputeGrossMarginMonth)
-
-	// 上游资源：一个上游账号/供应商对应多个渠道，渠道通过 upstream_id 归属。
-	// 只维护元数据，不参与转发链路。
-	upstreamRoute := apiRouter.Group("/upstream")
-	upstreamRoute.Use(middleware.AdminAuth())
-	upstreamRoute.GET("", controller.GetUpstreamResources)
-	upstreamRoute.POST("", controller.CreateUpstreamResource)
-	upstreamRoute.PUT("/:id", controller.UpdateUpstreamResource)
-	upstreamRoute.DELETE("/:id", controller.DeleteUpstreamResource)
-	upstreamRoute.PUT("/channel/:id", controller.SetChannelUpstream)
 }
 
 var channelPermissionRoutes = []permissionRoute{
