@@ -29,6 +29,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
+import { getChannelOptions } from '@/features/channel-margin/api'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import {
   Sheet,
@@ -94,6 +95,9 @@ export function UserDiscountSheet(props: Props) {
   const { t } = useTranslation()
   const { models } = usePricingData()
   const [rows, setRows] = useState<EditableRow[]>([])
+  const [channelOptions, setChannelOptions] = useState<
+    { value: string; label: string }[]
+  >([{ value: '0', label: t('不指定（按默认规则选渠道）') }])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -106,6 +110,25 @@ export function UserDiscountSheet(props: Props) {
     () => modelNames.map((name) => ({ value: name, label: name })),
     [modelNames]
   )
+
+  useEffect(() => {
+    let alive = true
+    getChannelOptions().then((items) => {
+      if (!alive) return
+      setChannelOptions([
+        { value: '0', label: t('不指定（按默认规则选渠道）') },
+        ...items
+          .filter((item) => item && item.id > 0)
+          .map((item) => ({
+            value: String(item.id),
+            label: `${item.id} · ${item.name}`,
+          })),
+      ])
+    })
+    return () => {
+      alive = false
+    }
+  }, [t])
 
   const load = useCallback(async () => {
     if (!props.user?.id) return
@@ -266,6 +289,23 @@ export function UserDiscountSheet(props: Props) {
                         }
                       />
                     </label>
+                    <label className='min-w-[220px] flex-1 space-y-1'>
+                      <span className='text-muted-foreground text-xs'>
+                        {t('指定渠道（留空按默认规则）')}
+                      </span>
+                      <Combobox
+                        options={channelOptions}
+                        value={String(row.channel_id ?? 0)}
+                        onValueChange={(value) =>
+                          updateRow(row.key, {
+                            channel_id: Number(value ?? 0) || 0,
+                          })
+                        }
+                        placeholder={t('输入渠道 ID')}
+                        searchPlaceholder={t('搜索渠道 ID 或名称')}
+                        allowCustomValue
+                      />
+                    </label>
                     <label className='min-w-[200px] flex-1 space-y-1'>
                       <span className='text-muted-foreground text-xs'>
                         {t('备注（客户可见）')}
@@ -288,6 +328,10 @@ export function UserDiscountSheet(props: Props) {
           <p className='text-muted-foreground border-t pt-3 text-xs'>
             {t(
               '提示：客户倍率统一作用于最终价格（与分组倍率口径一致），100% 原价、0% 免费，不允许加价；保存后立即影响预扣与实际结算。'
+            )}
+            {' '}
+            {t(
+              '指定渠道后，该客户在该模型上的请求优先走这个渠道；渠道停用、不服务该模型或不在客户分组内时自动回退默认选渠道。'
             )}
           </p>
         </div>

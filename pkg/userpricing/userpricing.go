@@ -14,8 +14,10 @@ import (
 
 // Discounts 是某个客户在某个模型上的专属倍率，1 表示原价。
 // Ratio ∈ [0, 1]：1 原价，0.8 八折，0 免费；不允许加价。
+// ChannelId > 0 表示该客户在这个模型上指定了渠道，0 表示不指定。
 type Discounts struct {
-	Ratio float64
+	Ratio     float64
+	ChannelId int
 }
 
 // NeutralDiscounts 表示完全不打折（原价）。
@@ -61,7 +63,11 @@ func Reload() error {
 		} else if ratio > 1 {
 			ratio = 1
 		}
-		models[row.ModelName] = Discounts{Ratio: ratio}
+		channelId := row.ChannelId
+		if channelId < 0 {
+			channelId = 0
+		}
+		models[row.ModelName] = Discounts{Ratio: ratio, ChannelId: channelId}
 	}
 
 	mu.Lock()

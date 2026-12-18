@@ -107,6 +107,15 @@ func Distribute() func(c *gin.Context) {
 					}
 				}
 			}
+			if channel == nil && !pinned {
+				// 客户在「客户折扣总览」里为该模型指定了渠道时，优先走这个渠道；
+				// 指定渠道不可用则返回 nil，继续走默认选渠道逻辑。
+				userId := common.GetContextKeyInt(c, constant.ContextKeyUserId)
+				if userId <= 0 {
+					userId = c.GetInt("id")
+				}
+				channel = service.ResolveUserPinnedChannel(c, userId, usingGroup, modelRequest.Model, constraints)
+			}
 			if channel == nil {
 				channel, _, selectErr = service.SelectChannelForRequest(c, modelRequest.Model, &service.RetryParam{
 					Ctx:         c,
