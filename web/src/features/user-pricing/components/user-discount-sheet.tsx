@@ -47,6 +47,7 @@ type EditableRow = {
   key: string
   model_name: string
   discount_ratio: number
+  channel_id: number
   remark: string
 }
 
@@ -69,6 +70,7 @@ function toEditable(record: ModelDiscountRecord): EditableRow {
     key: nextKey(),
     model_name: record.model_name,
     discount_ratio: Math.round(ratio * 10000) / 100,
+    channel_id: record.channel_id ?? 0,
     remark: record.remark ?? '',
   }
 }
@@ -78,6 +80,7 @@ function emptyRow(modelName = ''): EditableRow {
     key: nextKey(),
     model_name: modelName,
     discount_ratio: 100,
+    channel_id: 0,
     remark: '',
   }
 }
@@ -151,6 +154,7 @@ export function UserDiscountSheet(props: Props) {
       const payload: ModelDiscountRecord[] = rows.map((row) => ({
         model_name: row.model_name.trim(),
         discount_ratio: clampPercent(row.discount_ratio) / 100,
+        channel_id: row.channel_id ?? 0,
         remark: row.remark.trim(),
       }))
       const data = await adminUpdateUserModelDiscounts(props.user.id, payload)

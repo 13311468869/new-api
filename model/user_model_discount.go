@@ -29,6 +29,9 @@ type UserModelDiscount struct {
 
 	DiscountRatio float64 `json:"discount_ratio" gorm:"type:double;not null;default:1"`
 
+	// ChannelId 是该客户在这个模型上指定的渠道，0 表示不指定、走默认优先级。
+	ChannelId int `json:"channel_id" gorm:"not null;default:0"`
+
 	// Remark 是展示给客户的备注（如「限时 8 折」「代理价」），仅用于展示。
 	Remark string `json:"remark" gorm:"type:varchar(255)"`
 
@@ -50,6 +53,9 @@ func normalizeUserModelDiscount(userId int, row UserModelDiscount) (UserModelDis
 	row.UserId = userId
 	row.ModelName = name
 	row.DiscountRatio = clampDiscountRatio(row.DiscountRatio)
+	if row.ChannelId < 0 {
+		row.ChannelId = 0
+	}
 	row.Remark = strings.TrimSpace(row.Remark)
 	if len([]rune(row.Remark)) > 255 {
 		row.Remark = string([]rune(row.Remark)[:255])

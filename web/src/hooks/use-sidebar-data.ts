@@ -153,6 +153,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             requiredRole: ROLE.ADMIN,
           },
           {
+            // 客户折扣总览（扩展）
+            title: t('客户折扣总览'),
+            url: '/user-discounts',
+            icon: Tags,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
             title: t('Models'),
             url: '/models/metadata',
             icon: Box,

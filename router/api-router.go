@@ -175,6 +175,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.DELETE("/:id/2fa", controller.AdminDisable2FA)
 
 				// 客户专属模型折扣（管理端读写）
+				adminRoute.GET("/pricing/discounts/list", controller.AdminListUserModelDiscountOverview)
 				adminRoute.GET("/:id/pricing/discounts", controller.AdminGetUserModelDiscounts)
 				adminRoute.PUT("/:id/pricing/discounts", controller.AdminUpdateUserModelDiscounts)
 			}
