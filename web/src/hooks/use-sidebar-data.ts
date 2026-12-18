@@ -146,6 +146,13 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Radio,
           },
           {
+            // 官方 Key 管理（扩展：阿里云百炼官方 API Key 消费）
+            title: t('官方 Key 管理'),
+            url: '/bailian',
+            icon: Key,
+            requiredRole: ROLE.ADMIN,
+          },
+          {
             // 渠道 × 模型进价与毛利报表（扩展）
             title: t('渠道毛利'),
             url: '/channel-margin',
