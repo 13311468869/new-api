@@ -1,0 +1,27 @@
+# 定制功能基线清单（硬指标）——每次上线前必须全部命中，缺一条即停
+# 一行一个字符串，脚本会用 grep -F 在二进制里逐个校验。
+# 新增定制模块时，先在这里登记，再上线。
+#
+# --- 官方 Key 管理（阿里云百炼，2026-12-18 重建） ---
+/api/bailian/overview
+/api/bailian/settings
+/api/bailian/keys
+/api/bailian/key-options
+/api/bailian/tasks
+bailian_api_keys
+bailian_task_logs
+BailianAccessKeyId
+#
+# --- 渠道毛利报表 ---
+/api/channel_cost
+/api/channel_cost/report
+/api/channel_cost/report/months
+/api/channel_cost/report/recompute
+channel_model_costs
+#
+# --- 客户折扣总览 ---
+/api/user/pricing/discounts/list
+user_model_discounts
+#
+# --- 日志异步导出（2026-12-18 改造） ---
+/api/log/export/task
