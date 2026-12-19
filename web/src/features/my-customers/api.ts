@@ -12,6 +12,8 @@ export type AffiliateCustomer = {
   month_requests: number
   month_quota: number
   last_active_at: number
+  discount_count: number
+  min_discount_ratio: number
 }
 
 export type AffiliateModelUsage = {
@@ -78,4 +80,27 @@ export async function getAffiliateSummary(
     month_requests: 0,
     month_quota: 0,
   }) as AffiliateSummary
+}
+
+// 客户在某个模型上的折扣配置（含停用项与指定渠道）。
+export type AffiliateDiscount = {
+  user_id: number
+  username: string
+  display_name: string
+  model_name: string
+  discount_ratio: number
+  channel_id: number
+  channel_name: string
+  channel_status: number | null
+  remark: string
+  enabled: boolean
+  updated_at: number
+}
+
+export async function getAffiliateCustomerDiscounts(
+  customerId: number
+): Promise<AffiliateDiscount[]> {
+  const res = await api.get(`/api/user/aff/customers/${customerId}/discounts`)
+  requireServerSuccess(res.data)
+  return (res.data?.data ?? []) as AffiliateDiscount[]
 }

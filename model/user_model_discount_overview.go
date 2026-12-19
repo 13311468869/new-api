@@ -29,6 +29,7 @@ type UserModelDiscountOverviewRow struct {
 	ChannelName   string  `json:"channel_name"`
 	ChannelStatus *int    `json:"channel_status"`
 	Remark        string  `json:"remark"`
+	Enabled       bool    `json:"enabled"`
 	UpdatedAt     int64   `json:"updated_at"`
 }
 
@@ -42,6 +43,7 @@ user_model_discounts.channel_id AS channel_id,
 COALESCE(channels.name, '') AS channel_name,
 channels.status AS channel_status,
 COALESCE(user_model_discounts.remark, '') AS remark,
+user_model_discounts.enabled AS enabled,
 COALESCE(user_model_discounts.updated_at, 0) AS updated_at`
 
 // applyUserModelDiscountFilters 把筛选条件挂到查询上，计数与取数共用，避免条件漂移。
@@ -103,4 +105,17 @@ func ListUserModelDiscountOverview(filter UserModelDiscountFilter) ([]UserModelD
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+// ListUserModelDiscountOverviewByUser 返回某个客户的全部折扣配置（含停用项与指定渠道信息）。
+func ListUserModelDiscountOverviewByUser(userId int) ([]UserModelDiscountOverviewRow, error) {
+	rows := make([]UserModelDiscountOverviewRow, 0, 32)
+	err := DB.Table("user_model_discounts").
+		Joins("LEFT JOIN users ON users.id = user_model_discounts.user_id").
+		Joins("LEFT JOIN channels ON channels.id = user_model_discounts.channel_id").
+		Where("user_model_discounts.user_id = ?", userId).
+		Select(userModelDiscountOverviewSelect).
+		Order("user_model_discounts.model_name ASC").
+		Scan(&rows).Error
+	return rows, err
 }

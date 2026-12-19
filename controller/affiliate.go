@@ -48,3 +48,18 @@ func GetAffiliateSummary(c *gin.Context) {
 	}
 	common.ApiSuccess(c, summary)
 }
+
+// GetAffiliateCustomerDiscounts 返回单个客户的折扣配置明细（只读，含停用项）。
+func GetAffiliateCustomerDiscounts(c *gin.Context) {
+	customerId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || customerId <= 0 {
+		common.ApiErrorMsg(c, "客户 ID 不合法")
+		return
+	}
+	rows, err := service.GetAffiliateCustomerDiscounts(c.GetInt("id"), customerId)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, rows)
+}

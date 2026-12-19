@@ -27,8 +27,12 @@ func setupAffiliateDB(t *testing.T) *gorm.DB {
 		model.DB = previous
 		model.LOG_DB = previousLog
 	})
-	if err := db.AutoMigrate(&model.User{}, &model.Log{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Log{}, &model.UserModelDiscount{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
+	}
+	// 折扣明细查询会 LEFT JOIN channels，测试库补一张最小表。
+	if err := db.Exec("CREATE TABLE IF NOT EXISTS channels (id integer primary key, name text, status integer)").Error; err != nil {
+		t.Fatalf("建 channels 表失败: %v", err)
 	}
 	return db
 }
@@ -196,5 +200,83 @@ func TestAffiliateSummary(t *testing.T) {
 	}
 	if _, err := GetAffiliateSummary(0, "2026-12"); err == nil {
 		t.Fatalf("非法推荐人应报错")
+	}
+}
+
+func TestAffiliateCustomerDiscounts(t *testing.T) {
+	db := setupAffiliateDB(t)
+	if err := db.Create(&[]model.User{
+		{Id: 1, Username: "boss", AffCode: "B001"},
+		{Id: 2, Username: "other", AffCode: "B002"},
+		{Id: 40, Username: "c40", AffCode: "C040", InviterId: 1, CreatedAt: 100},
+		{Id: 41, Username: "c41", AffCode: "C041", InviterId: 1, CreatedAt: 200},
+		{Id: 42, Username: "c42", AffCode: "C042", InviterId: 2, CreatedAt: 300},
+	}).Error; err != nil {
+		t.Fatalf("写入用户失败: %v", err)
+	}
+	if err := db.Exec("INSERT INTO channels (id,name,status) VALUES (7,'主渠道',1)").Error; err != nil {
+		t.Fatalf("写入渠道失败: %v", err)
+	}
+	discounts := []model.UserModelDiscount{
+		{UserId: 40, ModelName: "*", DiscountRatio: 0.9, Enabled: true, Remark: "代理价"},
+		{UserId: 40, ModelName: "m-a", DiscountRatio: 0.8, ChannelId: 7, Enabled: true},
+		{UserId: 40, ModelName: "m-b", DiscountRatio: 0.5, Enabled: false},
+		{UserId: 41, ModelName: "m-a", DiscountRatio: 0.7, Enabled: true},
+		{UserId: 42, ModelName: "m-a", DiscountRatio: 0.6, Enabled: true},
+	}
+	if err := db.Create(&discounts).Error; err != nil {
+		t.Fatalf("写入折扣失败: %v", err)
+	}
+	// GORM 对带 default 标签的字段会忽略零值，停用项需要显式落库。
+	if err := db.Exec("UPDATE user_model_discounts SET enabled = 0 WHERE user_id = 40 AND model_name = 'm-b'").Error; err != nil {
+		t.Fatalf("置停用失败: %v", err)
+	}
+
+	customers, total, err := GetAffiliateCustomers(1, "2026-12", 1, 20)
+	if err != nil || total != 2 {
+		t.Fatalf("客户列表失败: total=%d err=%v", total, err)
+	}
+	byId := map[int]AffiliateCustomer{}
+	for _, c := range customers {
+		byId[c.UserId] = c
+	}
+	// 只统计启用项：c40 有 2 条启用（0.9/0.8），最低 0.8；c41 有 1 条 0.7
+	if c := byId[40]; c.DiscountCount != 2 || c.MinDiscountRatio != 0.8 {
+		t.Fatalf("c40 折扣概况应为 2 条/最低 0.8，得到 %d/%v", c.DiscountCount, c.MinDiscountRatio)
+	}
+	if c := byId[41]; c.DiscountCount != 1 || c.MinDiscountRatio != 0.7 {
+		t.Fatalf("c41 折扣概况应为 1 条/0.7，得到 %d/%v", c.DiscountCount, c.MinDiscountRatio)
+	}
+
+	rows, err := GetAffiliateCustomerDiscounts(1, 40)
+	if err != nil {
+		t.Fatalf("查询客户折扣失败: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("应返回 3 条（含停用项），得到 %d", len(rows))
+	}
+	if rows[0].ModelName != "*" || rows[0].Remark != "代理价" {
+		t.Fatalf("排序应为 * 在前且带备注，得到 %+v", rows[0])
+	}
+	var sawChannel bool
+	var sawDisabled bool
+	for _, r := range rows {
+		if r.ModelName == "m-a" && r.ChannelId == 7 && r.ChannelName == "主渠道" {
+			sawChannel = true
+		}
+		if r.ModelName == "m-b" && !r.Enabled {
+			sawDisabled = true
+		}
+	}
+	if !sawChannel || !sawDisabled {
+		t.Fatalf("渠道名或停用状态缺失: channel=%v disabled=%v", sawChannel, sawDisabled)
+	}
+
+	// 越权：inviter 1 不能查 inviter 2 的客户
+	if _, err := GetAffiliateCustomerDiscounts(1, 42); err == nil {
+		t.Fatalf("越权查询折扣应当报错")
+	}
+	if _, err := GetAffiliateCustomerDiscounts(0, 40); err == nil {
+		t.Fatalf("非法推荐人应当报错")
 	}
 }

@@ -7,12 +7,14 @@ import { generateAffiliateLink } from '@/features/wallet/lib'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
+  getAffiliateCustomerDiscounts,
   getAffiliateCustomerUsage,
   getAffiliateCustomers,
   getAffiliateSummary,
 } from './api'
 import type {
   AffiliateCustomer,
+  AffiliateDiscount,
   AffiliateModelUsage,
   AffiliateSummary,
 } from './api'
@@ -34,6 +36,17 @@ function timeText(ts: number): string {
   const d = new Date(ts * 1000)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+// 折扣倍率转展示文案：0.9 -> 9折，0.85 -> 8.5折，0 -> 免费。
+function discountText(ratio: number): string {
+  if (ratio <= 0) return '免费'
+  const fold = Math.round(ratio * 100) / 10
+  return `${fold}折`
+}
+
+function modelLabel(name: string): string {
+  return name === '*' ? '全部模型' : name
 }
 
 function statusText(status: number): string {
@@ -76,6 +89,13 @@ export function MyCustomers() {
   const [usageLoading, setUsageLoading] = useState(false)
   const [usageError, setUsageError] = useState('')
 
+  const [discountOpen, setDiscountOpen] = useState(false)
+  const [discountTarget, setDiscountTarget] =
+    useState<AffiliateCustomer | null>(null)
+  const [discounts, setDiscounts] = useState<AffiliateDiscount[]>([])
+  const [discountLoading, setDiscountLoading] = useState(false)
+  const [discountError, setDiscountError] = useState('')
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   const load = async (nextPage: number, nextMonth: string) => {
@@ -102,6 +122,21 @@ export function MyCustomers() {
   useEffect(() => {
     void load(page, month)
   }, [page, month])
+
+  const openDiscounts = async (row: AffiliateCustomer) => {
+    setDiscountTarget(row)
+    setDiscountOpen(true)
+    setDiscounts([])
+    setDiscountError('')
+    setDiscountLoading(true)
+    try {
+      setDiscounts(await getAffiliateCustomerDiscounts(row.user_id))
+    } catch (e: any) {
+      setDiscountError(e?.message || String(e))
+    } finally {
+      setDiscountLoading(false)
+    }
+  }
 
   const openUsage = async (row: AffiliateCustomer) => {
     setUsageTarget(row)
@@ -236,6 +271,9 @@ export function MyCustomers() {
                       {t('本月消费')}
                     </th>
                     <th className='px-3 py-2 whitespace-nowrap'>
+                      {t('折扣')}
+                    </th>
+                    <th className='px-3 py-2 whitespace-nowrap'>
                       {t('最近活跃')}
                     </th>
                     <th className='px-3 py-2 whitespace-nowrap'>
@@ -248,7 +286,7 @@ export function MyCustomers() {
                 <tbody>
                   {loading && (
                     <tr>
-                      <td className='px-3 py-6 text-center' colSpan={8}>
+                      <td className='px-3 py-6 text-center' colSpan={9}>
                         {t('加载中...')}
                       </td>
                     </tr>
@@ -272,6 +310,21 @@ export function MyCustomers() {
                         </td>
                         <td className='px-3 py-2 whitespace-nowrap'>
                           {money(c.month_quota)}
+                        </td>
+                        <td className='px-3 py-2 whitespace-nowrap'>
+                          {c.discount_count > 0 ? (
+                            <button
+                              className='hover:bg-muted rounded-md border px-2 py-1 text-xs'
+                              onClick={() => void openDiscounts(c)}
+                            >
+                              {t('{{count}} 项 · 最低 {{rate}}', {
+                                count: c.discount_count,
+                                rate: discountText(c.min_discount_ratio),
+                              })}
+                            </button>
+                          ) : (
+                            <span className='text-muted-foreground'>—</span>
+                          )}
                         </td>
                         <td className='px-3 py-2 whitespace-nowrap'>
                           {timeText(c.last_active_at)}
@@ -347,13 +400,30 @@ export function MyCustomers() {
                       {t('最近活跃')}：{timeText(c.last_active_at)} ·{' '}
                       {t('注册')}：{timeText(c.created_at)}
                     </div>
-                    <div className='mt-2'>
+                    <div className='mt-1 text-xs'>
+                      {t('折扣')}：
+                      {c.discount_count > 0
+                        ? t('{{count}} 项 · 最低 {{rate}}', {
+                            count: c.discount_count,
+                            rate: discountText(c.min_discount_ratio),
+                          })
+                        : t('无')}
+                    </div>
+                    <div className='mt-2 flex gap-2'>
                       <button
                         className='hover:bg-muted rounded-md border px-2 py-1 text-xs'
                         onClick={() => void openUsage(c)}
                       >
                         {t('模型消费')}
                       </button>
+                      {c.discount_count > 0 && (
+                        <button
+                          className='hover:bg-muted rounded-md border px-2 py-1 text-xs'
+                          onClick={() => void openDiscounts(c)}
+                        >
+                          {t('折扣明细')}
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -448,6 +518,96 @@ export function MyCustomers() {
                         </td>
                         <td className='px-2 py-2'>{u.prompt_tokens}</td>
                         <td className='px-2 py-2'>{u.completion_tokens}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {discountOpen && discountTarget && (
+        <div className='fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4'>
+          <div className='bg-background max-h-[80vh] w-full max-w-2xl overflow-auto rounded-lg border p-4 shadow-xl'>
+            <div className='mb-3 flex items-center justify-between'>
+              <div>
+                <div className='text-lg font-semibold'>
+                  {discountTarget.display_name || discountTarget.username} ·
+                  {t('折扣配置')}
+                </div>
+                <div className='text-muted-foreground text-xs'>
+                  {t('倍率表示作用在最终价格上的折扣：1 = 原价，0.9 = 9 折，0 = 免费；* 表示全部模型')}
+                </div>
+              </div>
+              <button
+                className='hover:bg-muted rounded-md border px-2 py-1 text-sm'
+                onClick={() => setDiscountOpen(false)}
+              >
+                {t('关闭')}
+              </button>
+            </div>
+            {discountLoading && (
+              <div className='py-6 text-center text-sm'>{t('加载中...')}</div>
+            )}
+            {discountError && (
+              <div className='text-sm text-red-600'>{discountError}</div>
+            )}
+            {!discountLoading && !discountError && (
+              <div className='overflow-x-auto'>
+                <table className='w-full min-w-[640px] text-sm'>
+                  <thead className='bg-muted/50'>
+                    <tr className='text-left'>
+                      <th className='px-2 py-2'>{t('模型')}</th>
+                      <th className='px-2 py-2 whitespace-nowrap'>
+                        {t('折扣')}
+                      </th>
+                      <th className='px-2 py-2 whitespace-nowrap'>
+                        {t('指定渠道')}
+                      </th>
+                      <th className='px-2 py-2'>{t('备注')}</th>
+                      <th className='px-2 py-2 whitespace-nowrap'>
+                        {t('状态')}
+                      </th>
+                      <th className='px-2 py-2 whitespace-nowrap'>
+                        {t('更新时间')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {discounts.length === 0 && (
+                      <tr>
+                        <td className='px-2 py-6 text-center' colSpan={6}>
+                          {t('该客户还没有配置专属折扣，按系统默认价格计费')}
+                        </td>
+                      </tr>
+                    )}
+                    {discounts.map((d) => (
+                      <tr
+                        key={`${d.user_id}-${d.model_name}`}
+                        className='border-t'
+                      >
+                        <td className='px-2 py-2 break-all'>
+                          {modelLabel(d.model_name)}
+                        </td>
+                        <td className='px-2 py-2 whitespace-nowrap font-medium'>
+                          {discountText(d.discount_ratio)}
+                        </td>
+                        <td className='px-2 py-2 whitespace-nowrap'>
+                          {d.channel_id > 0
+                            ? `${d.channel_name || `#${d.channel_id}`}${
+                                d.channel_status === 2 ? t('（已停用）') : ''
+                              }`
+                            : t('默认优先级')}
+                        </td>
+                        <td className='px-2 py-2 text-xs'>{d.remark || '—'}</td>
+                        <td className='px-2 py-2 whitespace-nowrap'>
+                          {d.enabled ? t('启用') : t('已停用')}
+                        </td>
+                        <td className='px-2 py-2 whitespace-nowrap'>
+                          {timeText(d.updated_at)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

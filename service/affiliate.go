@@ -18,6 +18,10 @@ type AffiliateCustomer struct {
 	MonthRequests int64  `json:"month_requests"`
 	MonthQuota    int64  `json:"month_quota"`
 	LastActiveAt  int64  `json:"last_active_at"`
+
+	// 折扣概况：该客户启用中的折扣条数与最低倍率（0 表示没有任何折扣）。
+	DiscountCount    int64   `json:"discount_count"`
+	MinDiscountRatio float64 `json:"min_discount_ratio"`
 }
 
 // AffiliateModelUsage 是一个客户在某个模型上的当月消费。
@@ -27,6 +31,12 @@ type AffiliateModelUsage struct {
 	Quota            int64  `json:"quota"`
 	PromptTokens     int64  `json:"prompt_tokens"`
 	CompletionTokens int64  `json:"completion_tokens"`
+}
+
+type customerDiscountAggRow struct {
+	UserId int
+	Count  int64
+	Min    float64
 }
 
 type customerAggRow struct {
@@ -93,6 +103,24 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 	aggByUser := make(map[int]customerAggRow, len(aggs))
 	for _, a := range aggs {
 		aggByUser[a.UserId] = a
+	}
+	var discountAggs []customerDiscountAggRow
+	err = model.DB.Table("user_model_discounts").
+		Select("user_id, COUNT(*) as count, MIN(discount_ratio) as min").
+		Where("user_id IN ?", ids).
+		Where("enabled = ?", true).
+		Group("user_id").
+		Scan(&discountAggs).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, d := range discountAggs {
+		for i := range customers {
+			if customers[i].UserId == d.UserId {
+				customers[i].DiscountCount = d.Count
+				customers[i].MinDiscountRatio = d.Min
+			}
+		}
 	}
 	for i := range customers {
 		if a, ok := aggByUser[customers[i].UserId]; ok {
@@ -202,4 +230,22 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 	summary.MonthRequests = row.Requests
 	summary.MonthQuota = row.Quota
 	return summary, nil
+}
+
+// GetAffiliateCustomerDiscounts 返回某个客户的折扣配置明细（含停用项与指定渠道），
+// 会先校验该客户确实由 inviterId 推荐，避免越权查看他人定价。
+func GetAffiliateCustomerDiscounts(inviterId, customerId int) ([]model.UserModelDiscountOverviewRow, error) {
+	if inviterId <= 0 || customerId <= 0 {
+		return nil, fmt.Errorf("invalid customer")
+	}
+	var count int64
+	if err := model.DB.Model(&model.User{}).
+		Where("id = ? AND inviter_id = ?", customerId, inviterId).
+		Count(&count).Error; err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("该用户不在你的客户列表中")
+	}
+	return model.ListUserModelDiscountOverviewByUser(customerId)
 }
