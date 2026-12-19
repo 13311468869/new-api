@@ -1,0 +1,298 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+
+import { Main } from '@/components/layout'
+
+import { getAffiliateCustomers, getAffiliateCustomerUsage } from './api'
+import type { AffiliateCustomer, AffiliateModelUsage } from './api'
+
+// 站内 quota 与金额的换算基准，与后端 QuotaPerUnit 一致。
+const QUOTA_PER_UNIT = 500000
+const PAGE_SIZE = 20
+
+function money(quota: number): string {
+  return `¥${(quota / QUOTA_PER_UNIT).toFixed(2)}`
+}
+
+function monthKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+function timeText(ts: number): string {
+  if (!ts) return '—'
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function statusText(status: number): string {
+  if (status === 1) return '正常'
+  if (status === 2) return '已禁用'
+  return '未知'
+}
+
+export function MyCustomers() {
+  const { t } = useTranslation()
+  const now = new Date()
+  const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  const monthOptions = useMemo(
+    () => [monthKey(now), monthKey(lastMonth)],
+    [now.getFullYear(), now.getMonth(), lastMonth.getFullYear(), lastMonth.getMonth()]
+  )
+
+  const [month, setMonth] = useState(monthOptions[0])
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
+  const [customers, setCustomers] = useState<AffiliateCustomer[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const [usageOpen, setUsageOpen] = useState(false)
+  const [usageTarget, setUsageTarget] = useState<AffiliateCustomer | null>(null)
+  const [usage, setUsage] = useState<AffiliateModelUsage[]>([])
+  const [usageLoading, setUsageLoading] = useState(false)
+  const [usageError, setUsageError] = useState('')
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+
+  const load = async (nextPage: number, nextMonth: string) => {
+    setLoading(true)
+    setError('')
+    try {
+      const res = await getAffiliateCustomers(nextPage, PAGE_SIZE, nextMonth)
+      setCustomers(res.items ?? [])
+      setTotal(res.total ?? 0)
+    } catch (e: any) {
+      setError(e?.message || String(e))
+      setCustomers([])
+      setTotal(0)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void load(page, month)
+  }, [page, month])
+
+  const openUsage = async (row: AffiliateCustomer) => {
+    setUsageTarget(row)
+    setUsageOpen(true)
+    setUsage([])
+    setUsageError('')
+    setUsageLoading(true)
+    try {
+      setUsage(await getAffiliateCustomerUsage(row.user_id, month))
+    } catch (e: any) {
+      setUsageError(e?.message || String(e))
+    } finally {
+      setUsageLoading(false)
+    }
+  }
+
+  const summary = useMemo(() => {
+    let requests = 0
+    let quota = 0
+    for (const c of customers) {
+      requests += c.month_requests
+      quota += c.month_quota
+    }
+    return { requests, quota }
+  }, [customers])
+
+  return (
+    <Main>
+      <div className='space-y-4'>
+        <div>
+          <h2 className='text-xl font-semibold'>{t('我的客户')}</h2>
+          <p className='text-muted-foreground mt-1 text-sm'>
+            {t('通过你的邀请码注册的用户。展示余额与所选月份的分模型消费，只读。')}
+          </p>
+        </div>
+
+        <div className='flex flex-wrap items-center gap-2'>
+          <label className='text-sm'>{t('月份')}</label>
+          <select
+            className='bg-background rounded-md border px-2 py-1 text-sm'
+            value={month}
+            onChange={(e) => {
+              setMonth(e.target.value)
+              setPage(1)
+            }}
+          >
+            {monthOptions.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <button
+            className='hover:bg-muted rounded-md border px-3 py-1 text-sm disabled:opacity-50'
+            onClick={() => void load(page, month)}
+            disabled={loading}
+          >
+            {t('刷新')}
+          </button>
+          {error && <span className='text-sm text-red-600'>{error}</span>}
+        </div>
+
+        <div className='grid grid-cols-2 gap-3 md:grid-cols-4'>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>{t('客户数')}</div>
+            <div className='mt-1 text-lg font-semibold'>{total}</div>
+          </div>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>{t('本页本月消费')}</div>
+            <div className='mt-1 text-lg font-semibold'>{money(summary.quota)}</div>
+          </div>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>{t('本页本月请求')}</div>
+            <div className='mt-1 text-lg font-semibold'>{summary.requests}</div>
+          </div>
+          <div className='rounded-lg border p-3'>
+            <div className='text-muted-foreground text-xs'>{t('统计月份')}</div>
+            <div className='mt-1 text-lg font-semibold'>{month}</div>
+          </div>
+        </div>
+
+        <div className='overflow-x-auto rounded-lg border'>
+          <table className='w-full text-sm'>
+            <thead className='bg-muted/50'>
+              <tr className='text-left'>
+                <th className='px-3 py-2'>{t('客户')}</th>
+                <th className='px-3 py-2'>{t('余额')}</th>
+                <th className='px-3 py-2'>{t('本月请求')}</th>
+                <th className='px-3 py-2'>{t('本月消费')}</th>
+                <th className='px-3 py-2'>{t('最近活跃')}</th>
+                <th className='px-3 py-2'>{t('注册时间')}</th>
+                <th className='px-3 py-2'>{t('状态')}</th>
+                <th className='px-3 py-2'>{t('操作')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading && (
+                <tr>
+                  <td className='px-3 py-6 text-center' colSpan={8}>
+                    {t('加载中...')}
+                  </td>
+                </tr>
+              )}
+              {!loading && customers.length === 0 && (
+                <tr>
+                  <td className='px-3 py-6 text-center' colSpan={8}>
+                    {t('还没有客户：把邀请码发给对方，注册时填写即可出现在这里')}
+                  </td>
+                </tr>
+              )}
+              {!loading &&
+                customers.map((c) => (
+                  <tr key={c.user_id} className='border-t'>
+                    <td className='px-3 py-2'>
+                      <div className='font-medium'>{c.display_name || c.username}</div>
+                      <div className='text-muted-foreground text-xs'>
+                        @{c.username} · #{c.user_id}
+                      </div>
+                    </td>
+                    <td className='px-3 py-2'>{money(c.quota)}</td>
+                    <td className='px-3 py-2'>{c.month_requests}</td>
+                    <td className='px-3 py-2'>{money(c.month_quota)}</td>
+                    <td className='px-3 py-2'>{timeText(c.last_active_at)}</td>
+                    <td className='px-3 py-2'>{timeText(c.created_at)}</td>
+                    <td className='px-3 py-2'>{statusText(c.status)}</td>
+                    <td className='px-3 py-2'>
+                      <button
+                        className='hover:bg-muted rounded-md border px-2 py-1 text-xs'
+                        onClick={() => void openUsage(c)}
+                      >
+                        {t('模型消费')}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className='flex items-center gap-2 text-sm'>
+          <button
+            className='hover:bg-muted rounded-md border px-2 py-1 disabled:opacity-40'
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            disabled={page <= 1}
+          >
+            {t('上一页')}
+          </button>
+          <span>
+            {t('第 {{page}} / {{total}} 页 · 共 {{count}} 条', {
+              page,
+              total: totalPages,
+              count: total,
+            })}
+          </span>
+          <button
+            className='hover:bg-muted rounded-md border px-2 py-1 disabled:opacity-40'
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            disabled={page >= totalPages}
+          >
+            {t('下一页')}
+          </button>
+        </div>
+      </div>
+
+      {usageOpen && usageTarget && (
+        <div className='fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4'>
+          <div className='bg-background max-h-[80vh] w-full max-w-2xl overflow-auto rounded-lg border p-4 shadow-xl'>
+            <div className='mb-3 flex items-center justify-between'>
+              <div>
+                <div className='text-lg font-semibold'>
+                  {usageTarget.display_name || usageTarget.username} · {month}
+                </div>
+                <div className='text-muted-foreground text-xs'>
+                  {t('按模型统计的当月请求与消费')}
+                </div>
+              </div>
+              <button
+                className='hover:bg-muted rounded-md border px-2 py-1 text-sm'
+                onClick={() => setUsageOpen(false)}
+              >
+                {t('关闭')}
+              </button>
+            </div>
+            {usageLoading && <div className='py-6 text-center text-sm'>{t('加载中...')}</div>}
+            {usageError && <div className='text-sm text-red-600'>{usageError}</div>}
+            {!usageLoading && !usageError && (
+              <table className='w-full text-sm'>
+                <thead className='bg-muted/50'>
+                  <tr className='text-left'>
+                    <th className='px-2 py-2'>{t('模型')}</th>
+                    <th className='px-2 py-2'>{t('请求')}</th>
+                    <th className='px-2 py-2'>{t('消费')}</th>
+                    <th className='px-2 py-2'>{t('输入 Token')}</th>
+                    <th className='px-2 py-2'>{t('输出 Token')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usage.length === 0 && (
+                    <tr>
+                      <td className='px-2 py-6 text-center' colSpan={5}>
+                        {t('该客户本月还没有消费记录')}
+                      </td>
+                    </tr>
+                  )}
+                  {usage.map((u) => (
+                    <tr key={u.model_name} className='border-t'>
+                      <td className='px-2 py-2'>{u.model_name}</td>
+                      <td className='px-2 py-2'>{u.requests}</td>
+                      <td className='px-2 py-2'>{money(u.quota)}</td>
+                      <td className='px-2 py-2'>{u.prompt_tokens}</td>
+                      <td className='px-2 py-2'>{u.completion_tokens}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+    </Main>
+  )
+}

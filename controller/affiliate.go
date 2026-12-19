@@ -1,0 +1,39 @@
+package controller
+
+import (
+	"strconv"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+)
+
+// GetAffiliateCustomers 返回当前用户推荐注册的客户列表及其本月消费概况。
+func GetAffiliateCustomers(c *gin.Context) {
+	pageInfo := common.GetPageQuery(c)
+	month := c.Query("month")
+	customers, total, err := service.GetAffiliateCustomers(c.GetInt("id"), month, pageInfo.GetPage(), pageInfo.GetPageSize())
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(customers)
+	common.ApiSuccess(c, pageInfo)
+}
+
+// GetAffiliateCustomerUsage 返回单个客户的当月分模型消费。
+func GetAffiliateCustomerUsage(c *gin.Context) {
+	customerId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || customerId <= 0 {
+		common.ApiErrorMsg(c, "客户 ID 不合法")
+		return
+	}
+	month := c.Query("month")
+	rows, err := service.GetAffiliateCustomerUsage(c.GetInt("id"), customerId, month)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, rows)
+}

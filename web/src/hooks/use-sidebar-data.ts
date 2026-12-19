@@ -130,6 +130,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Tags,
           },
           {
+            // 推荐人视角：被自己推荐注册的客户及其消费
+            title: t('我的客户'),
+            url: '/my-customers',
+            icon: Users,
+          },
+          {
             title: t('Security & Access'),
             url: '/security',
             icon: ShieldCheck,

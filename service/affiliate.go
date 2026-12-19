@@ -1,0 +1,143 @@
+package service
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/QuantumNous/new-api/model"
+)
+
+// AffiliateCustomer 是一行「我的客户」：被当前用户推荐注册的下线，附带本月消费概况。
+type AffiliateCustomer struct {
+	UserId        int    `json:"user_id"`
+	Username      string `json:"username"`
+	DisplayName   string `json:"display_name"`
+	Quota         int    `json:"quota"`
+	Status        int    `json:"status"`
+	CreatedAt     int64  `json:"created_at"`
+	MonthRequests int64  `json:"month_requests"`
+	MonthQuota    int64  `json:"month_quota"`
+	LastActiveAt  int64  `json:"last_active_at"`
+}
+
+// AffiliateModelUsage 是一个客户在某个模型上的当月消费。
+type AffiliateModelUsage struct {
+	ModelName        string `json:"model_name"`
+	Requests         int64  `json:"requests"`
+	Quota            int64  `json:"quota"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+}
+
+type customerAggRow struct {
+	UserId     int
+	Requests   int64
+	Quota      int64
+	LastActive int64
+}
+
+// GetAffiliateCustomers 返回 inviterId 名下的客户列表（按注册时间倒序分页），
+// 并附带所选月份（默认当月）的请求数与消费额度。只做只读聚合，不影响转发链路。
+func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]AffiliateCustomer, int64, error) {
+	if inviterId <= 0 {
+		return nil, 0, fmt.Errorf("invalid inviter")
+	}
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 100 {
+		pageSize = 20
+	}
+	if month == "" {
+		month = MonthKey(time.Now())
+	}
+	start, end, err := MonthRange(month)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var total int64
+	if err := model.DB.Model(&model.User{}).Where("inviter_id = ?", inviterId).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var customers []AffiliateCustomer
+	err = model.DB.Model(&model.User{}).
+		Select("id as user_id, username, IFNULL(display_name,'') as display_name, quota, status, created_at").
+		Where("inviter_id = ?", inviterId).
+		Order("created_at DESC, id DESC").
+		Offset((page - 1) * pageSize).Limit(pageSize).
+		Scan(&customers).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(customers) == 0 {
+		return customers, total, nil
+	}
+
+	ids := make([]int, 0, len(customers))
+	for _, c := range customers {
+		ids = append(ids, c.UserId)
+	}
+	var aggs []customerAggRow
+	err = model.LOG_DB.Table("logs").
+		Select("user_id, COUNT(*) as requests, COALESCE(SUM(quota),0) as quota, MAX(created_at) as last_active").
+		Where("user_id IN ?", ids).
+		Where("type = ?", model.LogTypeConsume).
+		Where("created_at >= ? AND created_at < ?", start, end).
+		Group("user_id").
+		Scan(&aggs).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	aggByUser := make(map[int]customerAggRow, len(aggs))
+	for _, a := range aggs {
+		aggByUser[a.UserId] = a
+	}
+	for i := range customers {
+		if a, ok := aggByUser[customers[i].UserId]; ok {
+			customers[i].MonthRequests = a.Requests
+			customers[i].MonthQuota = a.Quota
+			customers[i].LastActiveAt = a.LastActive
+		}
+	}
+	return customers, total, nil
+}
+
+// GetAffiliateCustomerUsage 返回某个客户的当月分模型消费。会先校验该客户
+// 确实由 inviterId 推荐，避免越权查看他人数据。
+func GetAffiliateCustomerUsage(inviterId, customerId int, month string) ([]AffiliateModelUsage, error) {
+	if inviterId <= 0 || customerId <= 0 {
+		return nil, fmt.Errorf("invalid customer")
+	}
+	var count int64
+	if err := model.DB.Model(&model.User{}).
+		Where("id = ? AND inviter_id = ?", customerId, inviterId).
+		Count(&count).Error; err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		return nil, fmt.Errorf("该用户不在你的客户列表中")
+	}
+	if month == "" {
+		month = MonthKey(time.Now())
+	}
+	start, end, err := MonthRange(month)
+	if err != nil {
+		return nil, err
+	}
+
+	var rows []AffiliateModelUsage
+	err = model.LOG_DB.Table("logs").
+		Select("model_name, COUNT(*) as requests, COALESCE(SUM(quota),0) as quota, COALESCE(SUM(prompt_tokens),0) as prompt_tokens, COALESCE(SUM(completion_tokens),0) as completion_tokens").
+		Where("user_id = ?", customerId).
+		Where("type = ?", model.LogTypeConsume).
+		Where("created_at >= ? AND created_at < ?", start, end).
+		Group("model_name").
+		Order("quota DESC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
