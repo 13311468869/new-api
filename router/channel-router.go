@@ -59,16 +59,22 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	}
 
 	// 渠道 × 模型进价配置与毛利报表（只读聚合，不影响转发链路）。
+	// 鉴权仍走登录态/AdminAuth，但要一并声明访问令牌可用范围，
+	// 否则带 scope 的系统访问令牌调用这些接口会被判 ACCESS_TOKEN_ROUTE_UNDECLARED。
 	costRoute := apiRouter.Group("/channel_cost")
 	costRoute.Use(middleware.AdminAuth())
-	costRoute.GET("", controller.GetChannelModelCosts)
-	costRoute.POST("", controller.UpsertChannelModelCost)
-	costRoute.DELETE("", controller.DeleteChannelModelCost)
-	costRoute.GET("/report", controller.GetGrossMarginReport)
-	costRoute.GET("/report/months", controller.GetGrossMarginMonths)
-	costRoute.POST("/report/recompute", controller.RecomputeGrossMarginMonth)
-	costRoute.GET("/history", controller.GetChannelModelCostHistories)
-	costRoute.DELETE("/history", controller.DeleteChannelModelCostHistory)
+	declareCostRoute := func(method, relativePath string, permission authz.Permission, handler gin.HandlerFunc) {
+		middleware.DeclareAccessTokenPermissionRoute(method, joinPaths(costRoute.BasePath(), relativePath), permission)
+		costRoute.Handle(method, relativePath, handler)
+	}
+	declareCostRoute(http.MethodGet, "", authz.ChannelRead, controller.GetChannelModelCosts)
+	declareCostRoute(http.MethodPost, "", authz.ChannelWrite, controller.UpsertChannelModelCost)
+	declareCostRoute(http.MethodDelete, "", authz.ChannelWrite, controller.DeleteChannelModelCost)
+	declareCostRoute(http.MethodGet, "/report", authz.ChannelRead, controller.GetGrossMarginReport)
+	declareCostRoute(http.MethodGet, "/report/months", authz.ChannelRead, controller.GetGrossMarginMonths)
+	declareCostRoute(http.MethodPost, "/report/recompute", authz.ChannelWrite, controller.RecomputeGrossMarginMonth)
+	declareCostRoute(http.MethodGet, "/history", authz.ChannelRead, controller.GetChannelModelCostHistories)
+	declareCostRoute(http.MethodDelete, "/history", authz.ChannelWrite, controller.DeleteChannelModelCostHistory)
 }
 
 var channelPermissionRoutes = []permissionRoute{
