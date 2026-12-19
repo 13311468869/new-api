@@ -143,3 +143,58 @@ func TestAffiliateCustomersPagingAndEmpty(t *testing.T) {
 		t.Fatalf("无客户时应为空，得到 total=%d len=%d err=%v", total2, len(none), err)
 	}
 }
+
+func TestAffiliateSummary(t *testing.T) {
+	db := setupAffiliateDB(t)
+	if err := db.Create(&[]model.User{
+		{Id: 1, Username: "boss", AffCode: "B001"},
+		{Id: 30, Username: "s1", AffCode: "C030", InviterId: 1, CreatedAt: 100},
+		{Id: 31, Username: "s2", AffCode: "C031", InviterId: 1, CreatedAt: 200},
+		{Id: 32, Username: "s3", AffCode: "C032", InviterId: 1, CreatedAt: 300},
+		{Id: 33, Username: "other", AffCode: "C033", InviterId: 2, CreatedAt: 400},
+	}).Error; err != nil {
+		t.Fatalf("写入用户失败: %v", err)
+	}
+	start, _, err := MonthRange("2026-12")
+	if err != nil {
+		t.Fatalf("月份区间失败: %v", err)
+	}
+	inMonth := start + 3600
+	prevMonth := start - 86400*10
+	logs := []model.Log{
+		{UserId: 30, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 1000, CreatedAt: inMonth},
+		{UserId: 30, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 2000, CreatedAt: inMonth + 10},
+		{UserId: 31, Type: model.LogTypeConsume, ModelName: "m-b", Quota: 500, CreatedAt: inMonth + 20},
+		{UserId: 32, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 9000, CreatedAt: prevMonth}, // 上月不计
+		{UserId: 33, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 7000, CreatedAt: inMonth},   // 他人客户不计
+		{UserId: 30, Type: 1, ModelName: "m-a", Quota: 8000, CreatedAt: inMonth},                      // 非消费不计
+	}
+	if err := db.Create(&logs).Error; err != nil {
+		t.Fatalf("写入日志失败: %v", err)
+	}
+
+	summary, err := GetAffiliateSummary(1, "2026-12")
+	if err != nil {
+		t.Fatalf("汇总失败: %v", err)
+	}
+	if summary.TotalCustomers != 3 {
+		t.Fatalf("客户数应为 3，得到 %d", summary.TotalCustomers)
+	}
+	if summary.ActiveCustomers != 2 {
+		t.Fatalf("有消费客户应为 2，得到 %d", summary.ActiveCustomers)
+	}
+	if summary.MonthRequests != 3 || summary.MonthQuota != 3500 {
+		t.Fatalf("本月应为 3 次/3500，得到 %d/%d", summary.MonthRequests, summary.MonthQuota)
+	}
+
+	empty, err := GetAffiliateSummary(99, "2026-12")
+	if err != nil {
+		t.Fatalf("空汇总失败: %v", err)
+	}
+	if empty.TotalCustomers != 0 || empty.MonthQuota != 0 || empty.ActiveCustomers != 0 {
+		t.Fatalf("无客户时汇总应全 0，得到 %+v", empty)
+	}
+	if _, err := GetAffiliateSummary(0, "2026-12"); err == nil {
+		t.Fatalf("非法推荐人应报错")
+	}
+}

@@ -141,3 +141,65 @@ func GetAffiliateCustomerUsage(inviterId, customerId int, month string) ([]Affil
 	}
 	return rows, nil
 }
+
+// AffiliateSummary 是「我的客户」页头的全量汇总：推荐人名下所有客户（不限当前页）。
+type AffiliateSummary struct {
+	TotalCustomers  int64 `json:"total_customers"`
+	ActiveCustomers int64 `json:"active_customers"`
+	MonthRequests   int64 `json:"month_requests"`
+	MonthQuota      int64 `json:"month_quota"`
+}
+
+// GetAffiliateSummary 汇总 inviterId 名下全部客户的当月请求与消费，供页面头部展示，
+// 避免只统计当前分页造成的口径偏差。
+func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error) {
+	if inviterId <= 0 {
+		return nil, fmt.Errorf("invalid inviter")
+	}
+	if month == "" {
+		month = MonthKey(time.Now())
+	}
+	start, end, err := MonthRange(month)
+	if err != nil {
+		return nil, err
+	}
+
+	summary := &AffiliateSummary{}
+	if err := model.DB.Model(&model.User{}).
+		Where("inviter_id = ?", inviterId).
+		Count(&summary.TotalCustomers).Error; err != nil {
+		return nil, err
+	}
+	if summary.TotalCustomers == 0 {
+		return summary, nil
+	}
+
+	var ids []int
+	if err := model.DB.Model(&model.User{}).
+		Where("inviter_id = ?", inviterId).
+		Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return summary, nil
+	}
+
+	var row struct {
+		Active   int64
+		Requests int64
+		Quota    int64
+	}
+	err = model.LOG_DB.Table("logs").
+		Select("COUNT(DISTINCT user_id) as active, COUNT(*) as requests, COALESCE(SUM(quota),0) as quota").
+		Where("user_id IN ?", ids).
+		Where("type = ?", model.LogTypeConsume).
+		Where("created_at >= ? AND created_at < ?", start, end).
+		Scan(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	summary.ActiveCustomers = row.Active
+	summary.MonthRequests = row.Requests
+	summary.MonthQuota = row.Quota
+	return summary, nil
+}

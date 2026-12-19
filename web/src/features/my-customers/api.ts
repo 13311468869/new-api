@@ -29,6 +29,14 @@ export type AffiliateCustomerPage = {
   items: AffiliateCustomer[]
 }
 
+// 汇总按「全部客户」统计，不受分页影响。
+export type AffiliateSummary = {
+  total_customers: number
+  active_customers: number
+  month_requests: number
+  month_quota: number
+}
+
 export async function getAffiliateCustomers(
   page: number,
   pageSize: number,
@@ -55,4 +63,19 @@ export async function getAffiliateCustomerUsage(
   })
   requireServerSuccess(res.data)
   return (res.data?.data ?? []) as AffiliateModelUsage[]
+}
+
+export async function getAffiliateSummary(
+  month?: string
+): Promise<AffiliateSummary> {
+  const res = await api.get('/api/user/aff/customers/summary', {
+    params: { month },
+  })
+  requireServerSuccess(res.data)
+  return (res.data?.data ?? {
+    total_customers: 0,
+    active_customers: 0,
+    month_requests: 0,
+    month_quota: 0,
+  }) as AffiliateSummary
 }

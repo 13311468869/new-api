@@ -37,3 +37,14 @@ func GetAffiliateCustomerUsage(c *gin.Context) {
 	}
 	common.ApiSuccess(c, rows)
 }
+
+// GetAffiliateSummary 返回当前用户名下全部客户的当月汇总（客户数、有消费客户数、请求、消费）。
+func GetAffiliateSummary(c *gin.Context) {
+	month := c.Query("month")
+	summary, err := service.GetAffiliateSummary(c.GetInt("id"), month)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, summary)
+}
