@@ -33,6 +33,14 @@ func SetApiRouter(router *gin.Engine) {
 		bailianRoute := apiRouter.Group("/bailian")
 		bailianRoute.Use(middleware.AdminAuth())
 		{
+			declareTokenScope(bailianRoute, http.MethodGet, "/overview", "ops", "read")
+			declareTokenScope(bailianRoute, http.MethodGet, "/settings", "ops", "read")
+			declareTokenScope(bailianRoute, http.MethodPut, "/settings", "ops", "write")
+			declareTokenScope(bailianRoute, http.MethodPost, "/keys", "ops", "write")
+			declareTokenScope(bailianRoute, http.MethodPost, "/keys/import", "ops", "write")
+			declareTokenScope(bailianRoute, http.MethodDelete, "/keys/:key_id", "ops", "write")
+			declareTokenScope(bailianRoute, http.MethodGet, "/key-options", "ops", "read")
+			declareTokenScope(bailianRoute, http.MethodGet, "/tasks", "ops", "read")
 			bailianRoute.GET("/overview", controller.GetBailianOverview)
 			bailianRoute.GET("/settings", controller.GetBailianSettings)
 			bailianRoute.PUT("/settings", controller.UpdateBailianSettings)
@@ -163,6 +171,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.DELETE("/oauth/bindings/:provider_id", controller.UnbindCustomOAuth)
 
 				// 客户专属模型折扣（只读）
+				declareTokenScope(selfRoute, http.MethodGet, "/pricing/discounts", "user", "read")
 				selfRoute.GET("/pricing/discounts", controller.GetSelfModelDiscounts)
 			}
 
@@ -188,6 +197,9 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.DELETE("/:id/2fa", controller.AdminDisable2FA)
 
 				// 客户专属模型折扣（管理端读写）
+				declareTokenScope(adminRoute, http.MethodGet, "/pricing/discounts/list", "user", "read")
+				declareTokenScope(adminRoute, http.MethodGet, "/:id/pricing/discounts", "user", "read")
+				declareTokenScope(adminRoute, http.MethodPut, "/:id/pricing/discounts", "user", "write")
 				adminRoute.GET("/pricing/discounts/list", controller.AdminListUserModelDiscountOverview)
 				adminRoute.GET("/:id/pricing/discounts", controller.AdminGetUserModelDiscounts)
 				adminRoute.PUT("/:id/pricing/discounts", controller.AdminUpdateUserModelDiscounts)
@@ -361,13 +373,17 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/self/export", middleware.UserAuth(), controller.ExportUserLogs)
 		// 异步导出：入队任务 → 后台生成 CSV → 一次性 key 直接下载文件，
 		// 浏览器全程只接收字节，不再在内存里拼整份 CSV。
+		declareTokenScope(logRoute, http.MethodPost, "/export/task", "log", "read")
+		declareTokenScope(logRoute, http.MethodPost, "/self/export/task", "log", "read")
+		declareTokenScope(logRoute, http.MethodGet, "/export/task/:task_id", "log", "read")
+		declareTokenScope(logRoute, http.MethodGet, "/export/task/:task_id/download", "log", "read")
+		declareTokenScope(logRoute, http.MethodGet, "/payload", "log", "read")
 		logRoute.POST("/export/task", middleware.AdminAuth(), controller.CreateLogExportTask)
 		logRoute.POST("/self/export/task", middleware.UserAuth(), controller.CreateUserLogExportTask)
 		logRoute.GET("/export/task/:task_id", middleware.UserAuth(), controller.GetLogExportTask)
 		logRoute.GET("/export/task/:task_id/download", middleware.UserAuth(), controller.DownloadLogExportTask)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimit(), controller.SearchUserLogs)
 		logRoute.GET("/payload", middleware.UserAuth(), middleware.DisableCache(), controller.GetLogRequestPayload)
-
 		systemTaskRoute := apiRouter.Group("/system-task")
 		systemTaskRoute.Use(middleware.RootAuth())
 		{
