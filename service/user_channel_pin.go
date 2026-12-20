@@ -110,15 +110,8 @@ func ResolveUserChannelPin(
 		return pin, true
 	}
 
-	matchedGroup, ok := pinGroupForChannel(c, group, modelName, discounts.ChannelId)
-	if !ok {
-		pin.Reason = "ability_miss"
-		pin.Detail = fmt.Sprintf("该渠道在分组 %s 下没有模型 %s 的可用线路", group, modelName)
-		logPinUnavailable(c, userId, modelName, pin)
-		return pin, true
-	}
-	pin.Group = matchedGroup
-
+	// 先取渠道本体再判线路：渠道被停用时优先报「渠道已停用」，
+	// 否则停用渠道的能力行可能已失效，客户只会看到含糊的「没有可用线路」。
 	// 走内存缓存取渠道，避免每个请求多一次数据库查询；缓存里是完整渠道（含 key）。
 	channel, err := model.CacheGetChannel(discounts.ChannelId)
 	if err != nil || channel == nil {
@@ -133,6 +126,15 @@ func ResolveUserChannelPin(
 		logPinUnavailable(c, userId, modelName, pin)
 		return pin, true
 	}
+
+	matchedGroup, ok := pinGroupForChannel(c, group, modelName, discounts.ChannelId)
+	if !ok {
+		pin.Reason = "ability_miss"
+		pin.Detail = fmt.Sprintf("该渠道在分组 %s 下没有模型 %s 的可用线路", group, modelName)
+		logPinUnavailable(c, userId, modelName, pin)
+		return pin, true
+	}
+	pin.Group = matchedGroup
 
 	if constraints != nil {
 		if ok, kind := model.ChannelSatisfiesFilters(channel, modelName, constraints.Filters); !ok {
