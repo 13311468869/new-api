@@ -125,7 +125,7 @@ export function UserDiscountSheet(props: Props) {
           .filter((item) => item && item.id > 0)
           .map((item) => ({
             value: String(item.id),
-            label: `${item.id} · ${item.name}`,
+            label: `#${item.id} · ${item.name}`,
           })),
       ])
     })

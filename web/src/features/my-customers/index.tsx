@@ -599,7 +599,7 @@ export function MyCustomers() {
                         </td>
                         <td className='px-2 py-2 whitespace-nowrap'>
                           {d.channel_id > 0
-                            ? `${d.channel_name || `#${d.channel_id}`}${
+                            ? `#${d.channel_id}${
                                 d.channel_status === 2 ? t('（已停用）') : ''
                               }${
                                 d.channel_fallback

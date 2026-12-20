@@ -277,12 +277,16 @@ export function UserDiscounts() {
                               <div>
                                 <div className='text-sm'>
                                   #{row.channel_id}{' '}
-                                  {row.channel_name || t('渠道不存在')}{' '}
                                   <span className='text-muted-foreground text-xs'>
                                     {row.channel_fallback
                                       ? t('（可降级）')
                                       : t('（锁定）')}
                                   </span>
+                                  {channelMissing && (
+                                    <span className='text-muted-foreground text-xs'>
+                                      {t('渠道不存在')}
+                                    </span>
+                                  )}
                                 </div>
                                 {channelDisabled && (
                                   <div className='text-destructive text-xs'>
