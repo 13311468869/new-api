@@ -32,6 +32,11 @@ type UserModelDiscount struct {
 	// ChannelId 是该客户在这个模型上指定的渠道，0 表示不指定、走默认优先级。
 	ChannelId int `json:"channel_id" gorm:"not null;default:0"`
 
+	// ChannelFallback 决定指定渠道不可用时是否允许降级。
+	// false（默认）表示锁定：渠道停用、缺少线路或不满足约束时直接报错，不换渠道；
+	// true 表示允许降级：此时回退到按优先级/分组的默认选渠道。
+	ChannelFallback bool `json:"channel_fallback" gorm:"not null;default:false"`
+
 	// Remark 是展示给客户的备注（如「限时 8 折」「代理价」），仅用于展示。
 	Remark string `json:"remark" gorm:"type:varchar(255)"`
 

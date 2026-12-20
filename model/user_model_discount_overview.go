@@ -20,17 +20,18 @@ type UserModelDiscountFilter struct {
 // UserModelDiscountOverviewRow 是总览列表的一行：折扣配置 + 客户信息 + 指定渠道信息。
 // ChannelStatus 为 nil 表示该行没有指定渠道或渠道已不存在。
 type UserModelDiscountOverviewRow struct {
-	UserId        int     `json:"user_id"`
-	Username      string  `json:"username"`
-	DisplayName   string  `json:"display_name"`
-	ModelName     string  `json:"model_name"`
-	DiscountRatio float64 `json:"discount_ratio"`
-	ChannelId     int     `json:"channel_id"`
-	ChannelName   string  `json:"channel_name"`
-	ChannelStatus *int    `json:"channel_status"`
-	Remark        string  `json:"remark"`
-	Enabled       bool    `json:"enabled"`
-	UpdatedAt     int64   `json:"updated_at"`
+	UserId          int     `json:"user_id"`
+	Username        string  `json:"username"`
+	DisplayName     string  `json:"display_name"`
+	ModelName       string  `json:"model_name"`
+	DiscountRatio   float64 `json:"discount_ratio"`
+	ChannelId       int     `json:"channel_id"`
+	ChannelFallback bool    `json:"channel_fallback"`
+	ChannelName     string  `json:"channel_name"`
+	ChannelStatus   *int    `json:"channel_status"`
+	Remark          string  `json:"remark"`
+	Enabled         bool    `json:"enabled"`
+	UpdatedAt       int64   `json:"updated_at"`
 }
 
 const userModelDiscountOverviewSelect = `
@@ -40,6 +41,7 @@ COALESCE(users.display_name, '') AS display_name,
 user_model_discounts.model_name AS model_name,
 user_model_discounts.discount_ratio AS discount_ratio,
 user_model_discounts.channel_id AS channel_id,
+user_model_discounts.channel_fallback AS channel_fallback,
 COALESCE(channels.name, '') AS channel_name,
 channels.status AS channel_status,
 COALESCE(user_model_discounts.remark, '') AS remark,

@@ -29,6 +29,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
 import { getChannelOptions } from '@/features/channel-margin/api'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import {
@@ -49,6 +50,7 @@ type EditableRow = {
   model_name: string
   discount_ratio: number
   channel_id: number
+  channel_fallback: boolean
   remark: string
 }
 
@@ -72,6 +74,7 @@ function toEditable(record: ModelDiscountRecord): EditableRow {
     model_name: record.model_name,
     discount_ratio: Math.round(ratio * 10000) / 100,
     channel_id: record.channel_id ?? 0,
+    channel_fallback: record.channel_fallback ?? false,
     remark: record.remark ?? '',
   }
 }
@@ -82,6 +85,7 @@ function emptyRow(modelName = ''): EditableRow {
     model_name: modelName,
     discount_ratio: 100,
     channel_id: 0,
+    channel_fallback: false,
     remark: '',
   }
 }
@@ -178,6 +182,7 @@ export function UserDiscountSheet(props: Props) {
         model_name: row.model_name.trim(),
         discount_ratio: clampPercent(row.discount_ratio) / 100,
         channel_id: row.channel_id ?? 0,
+        channel_fallback: row.channel_fallback ?? false,
         remark: row.remark.trim(),
       }))
       const data = await adminUpdateUserModelDiscounts(props.user.id, payload)
@@ -305,6 +310,32 @@ export function UserDiscountSheet(props: Props) {
                         searchPlaceholder={t('搜索渠道 ID 或名称')}
                         allowCustomValue
                       />
+                    </label>
+                    <label className='min-w-[200px] flex-1 space-y-1'>
+                      <span className='text-muted-foreground text-xs'>
+                        {t('指定渠道不可用时')}
+                      </span>
+                      <NativeSelect
+                        className='w-full'
+                        value={
+                          row.channel_id > 0 && row.channel_fallback
+                            ? 'fallback'
+                            : 'strict'
+                        }
+                        disabled={row.channel_id <= 0}
+                        onChange={(e) =>
+                          updateRow(row.key, {
+                            channel_fallback: e.target.value === 'fallback',
+                          })
+                        }
+                      >
+                        <option value='strict'>
+                          {t('锁定：直接报错，不换渠道')}
+                        </option>
+                        <option value='fallback'>
+                          {t('允许降级：自动换其它渠道')}
+                        </option>
+                      </NativeSelect>
                     </label>
                     <label className='min-w-[200px] flex-1 space-y-1'>
                       <span className='text-muted-foreground text-xs'>

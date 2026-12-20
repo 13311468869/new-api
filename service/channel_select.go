@@ -123,11 +123,14 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	// 客户折扣里指定了渠道时，该模型只能走这个渠道：渠道不可用直接报错，
 	// 不参与按优先级/分组的随机选择，也不在重试时换到别的渠道。
 	if pin, configured := ResolveUserChannelPinForRequest(param.Ctx, param.ModelName); configured {
-		if pin.Channel == nil {
+		if pin.Channel != nil {
+			ApplyUserPinnedAutoGroup(param.Ctx, param.TokenGroup, pin)
+			return pin.Channel, pin.Group, nil
+		}
+		// 该行配置允许降级时才继续走默认选渠道；否则锁定渠道，直接报错。
+		if !pin.Fallback {
 			return nil, param.TokenGroup, &UserPinnedChannelError{Model: param.ModelName, Pin: pin}
 		}
-		ApplyUserPinnedAutoGroup(param.Ctx, param.TokenGroup, pin)
-		return pin.Channel, pin.Group, nil
 	}
 	filters := GetChannelConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
@@ -342,11 +345,14 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 	// 客户折扣里指定渠道时优先使用该渠道；指定渠道不可用则直接报错，
 	// 不再走会话粘性/随机选择，避免请求落到其它渠道造成价差。
 	if pin, configured := ResolveUserChannelPinForRequest(c, modelName); configured {
-		if pin.Channel == nil {
+		if pin.Channel != nil {
+			ApplyUserPinnedAutoGroup(c, retry.TokenGroup, pin)
+			return pin.Channel, pin.Group, nil
+		}
+		// 允许降级的配置在渠道不可用时回退默认选渠道；锁定的配置直接报错。
+		if !pin.Fallback {
 			return nil, "", UserPinnedChannelSelectError(modelName, pin)
 		}
-		ApplyUserPinnedAutoGroup(c, retry.TokenGroup, pin)
-		return pin.Channel, pin.Group, nil
 	}
 
 	usingGroup := retry.TokenGroup

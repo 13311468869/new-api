@@ -118,7 +118,7 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 		assert.Contains(t, body, "不会自动切换到其它渠道", "错误信息应说明不会换渠道")
 	})
 
-	t.Run("指定渠道不服务该模型时回退默认", func(t *testing.T) {
+	t.Run("指定渠道不服务该模型时直接报错", func(t *testing.T) {
 		setUserModelDiscounts(t, db,
 			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: channelVip.Id},
 		)
@@ -128,7 +128,7 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 		assert.Contains(t, body, "已固定使用渠道")
 	})
 
-	t.Run("指定渠道不存在时回退默认", func(t *testing.T) {
+	t.Run("指定渠道不存在时直接报错", func(t *testing.T) {
 		setUserModelDiscounts(t, db,
 			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: 999999},
 		)
@@ -136,6 +136,59 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 		require.Equal(t, http.StatusServiceUnavailable, code, "渠道不存在时必须报错")
 		require.Zero(t, got, "不能回退到其它渠道")
 		assert.Contains(t, body, "已固定使用渠道")
+	})
+
+	t.Run("允许降级时渠道停用回退默认", func(t *testing.T) {
+		setUserModelDiscounts(t, db,
+			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: pinned, ChannelFallback: true},
+		)
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", pinned).
+			Update("status", common.ChannelStatusManuallyDisabled).Error)
+		model.InitChannelCache()
+		t.Cleanup(func() {
+			require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", pinned).
+				Update("status", common.ChannelStatusEnabled).Error)
+			model.InitChannelCache()
+		})
+
+		code, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		require.Equal(t, http.StatusNoContent, code, "配置允许降级时不应报错")
+		assert.Equal(t, baseline, got, "允许降级时应回退默认选渠道")
+	})
+
+	t.Run("允许降级时渠道不在分组内回退默认", func(t *testing.T) {
+		setUserModelDiscounts(t, db,
+			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: channelVip.Id, ChannelFallback: true},
+		)
+		code, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		require.Equal(t, http.StatusNoContent, code, "配置允许降级时不应报错")
+		assert.Equal(t, baseline, got, "渠道不可用时允许降级应回退默认")
+	})
+
+	t.Run("允许降级时重试可用其它渠道", func(t *testing.T) {
+		setUserModelDiscounts(t, db,
+			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: pinned, ChannelFallback: true},
+		)
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", pinned).
+			Update("status", common.ChannelStatusManuallyDisabled).Error)
+		model.InitChannelCache()
+		t.Cleanup(func() {
+			require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", pinned).
+				Update("status", common.ChannelStatusEnabled).Error)
+			model.InitChannelCache()
+		})
+
+		param := &service.RetryParam{
+			Ctx:         newPinTestContext(pinUser),
+			TokenGroup:  pinTestGroup,
+			ModelName:   pinTestModel,
+			RequestPath: "/v1/chat/completions",
+			Retry:       common.GetPointer(3),
+		}
+		got, _, err := service.CacheGetRandomSatisfiedChannel(param)
+		require.NoError(t, err)
+		require.NotNil(t, got, "允许降级时应选到其它可用渠道")
+		assert.NotEqual(t, pinned, got.Id, "降级后不应命中已停用的指定渠道")
 	})
 
 	t.Run("并发请求均命中指定渠道", func(t *testing.T) {

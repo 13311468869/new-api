@@ -18,6 +18,9 @@ import (
 type Discounts struct {
 	Ratio     float64
 	ChannelId int
+	// ChannelFallback 表示指定渠道不可用时允许降级到其它渠道。
+	// false = 锁定（报错），true = 允许降级；仅在 ChannelId > 0 时有意义。
+	ChannelFallback bool
 }
 
 // NeutralDiscounts 表示完全不打折（原价）。
@@ -67,7 +70,7 @@ func Reload() error {
 		if channelId < 0 {
 			channelId = 0
 		}
-		models[row.ModelName] = Discounts{Ratio: ratio, ChannelId: channelId}
+		models[row.ModelName] = Discounts{Ratio: ratio, ChannelId: channelId, ChannelFallback: row.ChannelFallback}
 	}
 
 	mu.Lock()

@@ -277,11 +277,18 @@ export function UserDiscounts() {
                               <div>
                                 <div className='text-sm'>
                                   #{row.channel_id}{' '}
-                                  {row.channel_name || t('渠道不存在')}
+                                  {row.channel_name || t('渠道不存在')}{' '}
+                                  <span className='text-muted-foreground text-xs'>
+                                    {row.channel_fallback
+                                      ? t('（可降级）')
+                                      : t('（锁定）')}
+                                  </span>
                                 </div>
                                 {channelDisabled && (
                                   <div className='text-destructive text-xs'>
-                                    {t('渠道已停用，会自动回退默认选渠道')}
+                                    {row.channel_fallback
+                                      ? t('渠道已停用，会降级到其它渠道')
+                                      : t('渠道已停用，该模型请求会直接报错')}
                                   </div>
                                 )}
                               </div>

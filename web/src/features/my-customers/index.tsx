@@ -541,7 +541,7 @@ export function MyCustomers() {
                   {t('倍率表示作用在最终价格上的折扣：1 = 原价，0.9 = 9 折，0 = 免费；* 表示全部模型')}
                 </div>
                 <div className='text-muted-foreground text-xs'>
-                  {t('标了指定渠道的模型会固定走该渠道，渠道不可用时请求直接报错，不会自动换渠道')}
+                  {t('标了指定渠道的模型默认锁定该渠道，不可用时直接报错；配置为“允许降级”时才回退默认选渠道')}
                 </div>
               </div>
               <button
@@ -601,8 +601,12 @@ export function MyCustomers() {
                           {d.channel_id > 0
                             ? `${d.channel_name || `#${d.channel_id}`}${
                                 d.channel_status === 2 ? t('（已停用）') : ''
+                              }${
+                                d.channel_fallback
+                                  ? t('（可降级）')
+                                  : t('（锁定）')
                               }`
-                            : t('默认优先级')}
+                            : t('未指定')}
                         </td>
                         <td className='px-2 py-2 text-xs'>{d.remark || '—'}</td>
                         <td className='px-2 py-2 whitespace-nowrap'>

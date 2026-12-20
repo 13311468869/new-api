@@ -24,6 +24,7 @@ export type ModelDiscountRecord = {
   model_name: string
   discount_ratio: number
   channel_id?: number
+  channel_fallback?: boolean
   remark?: string
   enabled?: boolean
   created_at?: number

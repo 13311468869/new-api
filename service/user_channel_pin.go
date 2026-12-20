@@ -27,6 +27,9 @@ type UserChannelPin struct {
 	Group     string
 	Reason    string
 	Detail    string
+	// Fallback 表示该行配置允许「指定渠道不可用时降级到其它渠道」。
+	// Fallback 为 false 时调用方必须报错，不得换渠道。
+	Fallback bool
 }
 
 // UserPinnedChannelError 表示客户指定渠道不可用。调用方收到它时应直接报错，
@@ -98,7 +101,7 @@ func ResolveUserChannelPin(
 		return nil, false
 	}
 
-	pin := &UserChannelPin{ChannelId: discounts.ChannelId}
+	pin := &UserChannelPin{ChannelId: discounts.ChannelId, Fallback: discounts.ChannelFallback}
 
 	if group == "" {
 		pin.Reason = "group_missing"
@@ -183,7 +186,7 @@ func pinGroupForChannel(c *gin.Context, group string, modelName string, channelI
 
 func logPinUnavailable(c *gin.Context, userId int, modelName string, pin *UserChannelPin) {
 	logger.LogWarn(c, common.LogText(
-		"user pinned channel unavailable: user=%d model=%s channel=%d reason=%s detail=%s",
-		userId, modelName, pin.ChannelId, pin.Reason, pin.Detail,
+		"user pinned channel unavailable: user=%d model=%s channel=%d reason=%s fallback=%t detail=%s",
+		userId, modelName, pin.ChannelId, pin.Reason, pin.Fallback, pin.Detail,
 	))
 }

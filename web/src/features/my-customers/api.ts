@@ -90,6 +90,7 @@ export type AffiliateDiscount = {
   model_name: string
   discount_ratio: number
   channel_id: number
+  channel_fallback: boolean
   channel_name: string
   channel_status: number | null
   remark: string
