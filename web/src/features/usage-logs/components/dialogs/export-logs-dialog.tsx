@@ -26,6 +26,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
 import { handleServerError } from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import { createLogExportTask, getLogExportTask } from '../../api'
 import { buildApiParams, getDefaultTimeRange } from '../../lib/utils'
@@ -108,9 +109,11 @@ export function ExportLogsDialog() {
           setProcessed(task.processed)
           timerRef.current = window.setTimeout(tick, POLL_INTERVAL_MS)
         } catch (error) {
+          // 429（别人正在导出、间隔太短、每小时次数超限）要把后端文案原样显示。
+          const message = getServerErrorMessage(error, t('Failed to export logs'))
           setPhase('failed')
-          setNote(t('Failed to export logs'))
-          handleServerError(error, t('Failed to export logs'))
+          setNote(message)
+          handleServerError(error, message)
         }
       }
       void tick()
@@ -168,8 +171,10 @@ export function ExportLogsDialog() {
       }
       poll(task.task_id)
     } catch (error) {
+      const message = getServerErrorMessage(error, t('Failed to export logs'))
       setPhase('failed')
-      handleServerError(error, t('Failed to export logs'))
+      setNote(message)
+      handleServerError(error, message)
     }
   }
 
@@ -242,6 +247,13 @@ export function ExportLogsDialog() {
             {t('Export finished, {{count}} logs ready to download', {
               count: processed,
             })}
+          </p>
+        )}
+        {phase === 'idle' && (
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              '单次导出最多 100 万行、最长 30 分钟；两次导出至少间隔 5 分钟，每小时最多 3 次。超过上限会自动中止，缩小时间范围或增加筛选条件即可。'
+            )}
           </p>
         )}
         {note && <p className='text-destructive text-sm'>{note}</p>}
