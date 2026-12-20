@@ -291,7 +291,7 @@ export function UserDiscountSheet(props: Props) {
                     </label>
                     <label className='min-w-[220px] flex-1 space-y-1'>
                       <span className='text-muted-foreground text-xs'>
-                        {t('指定渠道（留空按默认规则）')}
+                        {t('指定渠道（选定后锁定）')}
                       </span>
                       <Combobox
                         options={channelOptions}
@@ -331,7 +331,7 @@ export function UserDiscountSheet(props: Props) {
             )}
             {' '}
             {t(
-              '指定渠道后，该客户在该模型上的请求优先走这个渠道；渠道停用、不服务该模型或不在客户分组内时自动回退默认选渠道。'
+              '指定渠道后，该客户在该模型上只能走这个渠道：渠道停用、不服务该模型、不在客户分组内或不满足请求约束时，请求会直接报错，不会自动切换到其它渠道；留空才按默认优先级选择。'
             )}
           </p>
         </div>

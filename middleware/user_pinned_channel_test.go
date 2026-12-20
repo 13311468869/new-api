@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/userpricing"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -53,7 +54,7 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 
 	const pinUser, plainUser, wildcardUser = 101, 102, 103
 
-	code, baseline := runDistributeRequest(t, pinTestGroup, pinTestGroup, plainUser, pinTestModel)
+	code, baseline, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, plainUser, pinTestModel)
 	require.Equal(t, http.StatusNoContent, code, "无折扣配置时应按原有逻辑正常选渠道")
 	require.NotZero(t, baseline)
 	pinned := channelA.Id
@@ -65,7 +66,7 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 		setUserModelDiscounts(t, db,
 			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: 0},
 		)
-		code, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		code, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
 		require.Equal(t, http.StatusNoContent, code)
 		assert.Equal(t, baseline, got, "channel_id 为 0 时不应改变默认选渠道结果")
 	})
@@ -75,29 +76,29 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: pinned},
 			model.UserModelDiscount{UserId: wildcardUser, ModelName: model.DiscountItemWildcard, DiscountRatio: 1, ChannelId: pinned},
 		)
-		code, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		code, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
 		require.Equal(t, http.StatusNoContent, code)
 		assert.Equal(t, pinned, got, "该客户该模型应走指定渠道")
 
-		code, got = runDistributeRequest(t, pinTestGroup, pinTestGroup, plainUser, pinTestModel)
+		code, got, _ = runDistributeRequest(t, pinTestGroup, pinTestGroup, plainUser, pinTestModel)
 		require.Equal(t, http.StatusNoContent, code)
 		assert.Equal(t, baseline, got, "未配置折扣的客户不应被影响")
 	})
 
 	t.Run("通配行指定渠道同样生效", func(t *testing.T) {
-		code, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, wildcardUser, pinTestModel)
+		code, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, wildcardUser, pinTestModel)
 		require.Equal(t, http.StatusNoContent, code)
 		assert.Equal(t, pinned, got, "* 行上的指定渠道应对该模型生效")
 	})
 
 	t.Run("auto 分组下指定渠道生效", func(t *testing.T) {
-		code, got := runDistributeRequest(t, "auto", pinTestGroup, pinUser, pinTestModel)
+		code, got, _ := runDistributeRequest(t, "auto", pinTestGroup, pinUser, pinTestModel)
 		require.Equal(t, http.StatusNoContent, code)
 		assert.Equal(t, pinned, got, "auto 分组展开后应识别指定渠道")
 	})
 
-	t.Run("指定渠道停用时回退默认", func(t *testing.T) {
-		code, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+	t.Run("指定渠道停用时直接报错", func(t *testing.T) {
+		code, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
 		require.Equal(t, http.StatusNoContent, code)
 		require.Equal(t, pinned, got)
 
@@ -110,27 +111,31 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 			model.InitChannelCache()
 		})
 
-		code, got = runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
-		require.Equal(t, http.StatusNoContent, code, "指定渠道停用时不应该直接报错")
-		assert.Equal(t, baseline, got, "指定渠道停用时应回退默认选渠道")
+		code, got, body := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		require.Equal(t, http.StatusServiceUnavailable, code, "指定渠道停用时必须直接报错")
+		require.Zero(t, got, "指定渠道停用时不能回退到其它渠道")
+		assert.Contains(t, body, "已固定使用渠道", "错误信息应说明该模型固定使用哪个渠道")
+		assert.Contains(t, body, "不会自动切换到其它渠道", "错误信息应说明不会换渠道")
 	})
 
 	t.Run("指定渠道不服务该模型时回退默认", func(t *testing.T) {
 		setUserModelDiscounts(t, db,
 			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: channelVip.Id},
 		)
-		code, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
-		require.Equal(t, http.StatusNoContent, code)
-		assert.Equal(t, baseline, got, "渠道不在客户分组内时应回退默认")
+		code, got, body := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		require.Equal(t, http.StatusServiceUnavailable, code, "渠道不在客户分组内时必须报错")
+		require.Zero(t, got, "不能回退到其它分组/渠道")
+		assert.Contains(t, body, "已固定使用渠道")
 	})
 
 	t.Run("指定渠道不存在时回退默认", func(t *testing.T) {
 		setUserModelDiscounts(t, db,
 			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: 999999},
 		)
-		code, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
-		require.Equal(t, http.StatusNoContent, code)
-		assert.Equal(t, baseline, got, "渠道不存在时应回退默认")
+		code, got, body := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+		require.Equal(t, http.StatusServiceUnavailable, code, "渠道不存在时必须报错")
+		require.Zero(t, got, "不能回退到其它渠道")
+		assert.Contains(t, body, "已固定使用渠道")
 	})
 
 	t.Run("并发请求均命中指定渠道", func(t *testing.T) {
@@ -143,7 +148,7 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 			wg.Add(1)
 			go func(index int) {
 				defer wg.Done()
-				_, got := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
+				_, got, _ := runDistributeRequest(t, pinTestGroup, pinTestGroup, pinUser, pinTestModel)
 				results[index] = got
 			}(i)
 		}
@@ -153,8 +158,56 @@ func TestDistributePrefersUserPinnedChannel(t *testing.T) {
 		}
 	})
 
+	t.Run("重试时仍只用指定渠道", func(t *testing.T) {
+		setUserModelDiscounts(t, db,
+			model.UserModelDiscount{UserId: pinUser, ModelName: pinTestModel, DiscountRatio: 1, ChannelId: pinned},
+		)
+		param := &service.RetryParam{
+			Ctx:         newPinTestContext(pinUser),
+			TokenGroup:  pinTestGroup,
+			ModelName:   pinTestModel,
+			RequestPath: "/v1/chat/completions",
+			Retry:       common.GetPointer(3),
+		}
+		got, group, err := service.CacheGetRandomSatisfiedChannel(param)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, pinned, got.Id, "重试时应重新命中同一个指定渠道")
+		assert.Equal(t, pinTestGroup, group)
+
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", pinned).
+			Update("status", common.ChannelStatusManuallyDisabled).Error)
+		model.InitChannelCache()
+		t.Cleanup(func() {
+			require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", pinned).
+				Update("status", common.ChannelStatusEnabled).Error)
+			model.InitChannelCache()
+		})
+
+		got, _, err = service.CacheGetRandomSatisfiedChannel(&service.RetryParam{
+			Ctx:         newPinTestContext(pinUser),
+			TokenGroup:  pinTestGroup,
+			ModelName:   pinTestModel,
+			RequestPath: "/v1/chat/completions",
+			Retry:       common.GetPointer(3),
+		})
+		require.Error(t, err, "重试时指定渠道不可用必须报错")
+		assert.Nil(t, got, "不能换成其它渠道")
+		var pinErr *service.UserPinnedChannelError
+		require.ErrorAs(t, err, &pinErr)
+	})
+
 	// 清理，避免影响同包其它用例读到的客户倍率缓存。
 	setUserModelDiscounts(t, db)
+}
+
+func newPinTestContext(userId int) *gin.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, pinTestGroup)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, pinTestGroup)
+	common.SetContextKey(c, constant.ContextKeyUserId, userId)
+	return c
 }
 
 func createPinTestChannel(t *testing.T, db *gorm.DB, group string, modelName string, priority int64) *model.Channel {
@@ -185,7 +238,7 @@ func setUserModelDiscounts(t *testing.T, db *gorm.DB, rows ...model.UserModelDis
 	require.NoError(t, userpricing.Reload())
 }
 
-func runDistributeRequest(t *testing.T, group string, userGroup string, userId int, modelName string) (int, int) {
+func runDistributeRequest(t *testing.T, group string, userGroup string, userId int, modelName string) (int, int, string) {
 	t.Helper()
 	var selected int
 	router := gin.New()
@@ -202,5 +255,5 @@ func runDistributeRequest(t *testing.T, group string, userGroup string, userId i
 	req.Header.Set("Accept-Language", "en")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
-	return w.Code, selected
+	return w.Code, selected, w.Body.String()
 }

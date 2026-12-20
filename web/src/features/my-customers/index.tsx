@@ -540,6 +540,9 @@ export function MyCustomers() {
                 <div className='text-muted-foreground text-xs'>
                   {t('倍率表示作用在最终价格上的折扣：1 = 原价，0.9 = 9 折，0 = 免费；* 表示全部模型')}
                 </div>
+                <div className='text-muted-foreground text-xs'>
+                  {t('标了指定渠道的模型会固定走该渠道，渠道不可用时请求直接报错，不会自动换渠道')}
+                </div>
               </div>
               <button
                 className='hover:bg-muted rounded-md border px-2 py-1 text-sm'

@@ -117,6 +117,18 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
+	if param == nil || param.Ctx == nil {
+		return nil, "", errors.New("retry param is nil")
+	}
+	// 客户折扣里指定了渠道时，该模型只能走这个渠道：渠道不可用直接报错，
+	// 不参与按优先级/分组的随机选择，也不在重试时换到别的渠道。
+	if pin, configured := ResolveUserChannelPinForRequest(param.Ctx, param.ModelName); configured {
+		if pin.Channel == nil {
+			return nil, param.TokenGroup, &UserPinnedChannelError{Model: param.ModelName, Pin: pin}
+		}
+		ApplyUserPinnedAutoGroup(param.Ctx, param.TokenGroup, pin)
+		return pin.Channel, pin.Group, nil
+	}
 	filters := GetChannelConstraints(param.Ctx).Filters
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
 
@@ -325,6 +337,16 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 			}
 		}
 		return channel, "", nil
+	}
+
+	// 客户折扣里指定渠道时优先使用该渠道；指定渠道不可用则直接报错，
+	// 不再走会话粘性/随机选择，避免请求落到其它渠道造成价差。
+	if pin, configured := ResolveUserChannelPinForRequest(c, modelName); configured {
+		if pin.Channel == nil {
+			return nil, "", UserPinnedChannelSelectError(modelName, pin)
+		}
+		ApplyUserPinnedAutoGroup(c, retry.TokenGroup, pin)
+		return pin.Channel, pin.Group, nil
 	}
 
 	usingGroup := retry.TokenGroup
