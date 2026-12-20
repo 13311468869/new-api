@@ -13,8 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/stretchr/testify/require"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
 
@@ -33,6 +33,7 @@ func setupLogExportControllerTest(t *testing.T) *gorm.DB {
 	t.Setenv("LOG_SQL_DSN", "")
 	common.IsMasterNode, common.MemoryCacheEnabled, common.RedisEnabled = false, false, false
 	common.SQLitePath = filepath.Join(t.TempDir(), "log-export-http.db")
+	service.ResetLogExportRateLimiter()
 	require.NoError(t, model.InitDB())
 
 	database := model.DB
@@ -174,4 +175,30 @@ func TestDownloadLogExportTaskChecksKey(t *testing.T) {
 
 func formatInt(v int64) string {
 	return strconv.FormatInt(v, 10)
+}
+
+// TestCreateLogExportTaskReturns429WhenBusy 验证别人占用导出名额时返回 429 和
+// 明确原因，而不是把别人的 task_id 塞回给前端（前端轮询会 403）。
+func TestCreateLogExportTaskReturns429WhenBusy(t *testing.T) {
+	database := setupLogExportControllerTest(t)
+	root := &model.User{Username: "export-owner", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AffCode: "OWNER001"}
+	other := &model.User{Username: "export-other", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AffCode: "OTHER002"}
+	require.NoError(t, database.Create(root).Error)
+	require.NoError(t, database.Create(other).Error)
+	t.Setenv("LOG_EXPORT_DIR", t.TempDir())
+
+	now := time.Now().Unix()
+	query := "?start_timestamp=" + formatInt(now-3600) + "&end_timestamp=" + formatInt(now)
+
+	c1, recorder1 := newLogExportContext(http.MethodPost, "/api/log/export/task"+query, root.Id, common.RoleRootUser)
+	CreateLogExportTask(c1)
+	require.Equal(t, http.StatusOK, recorder1.Code)
+
+	c2, recorder2 := newLogExportContext(http.MethodPost, "/api/log/export/task"+query, other.Id, common.RoleCommonUser)
+	CreateLogExportTask(c2)
+	require.Equal(t, http.StatusTooManyRequests, recorder2.Code)
+	body2 := decodeApiBody(t, recorder2)
+	require.Equal(t, false, body2["success"])
+	require.Contains(t, body2["message"], "另一个导出任务正在进行")
+	require.Nil(t, body2["data"])
 }

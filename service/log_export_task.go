@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
@@ -22,6 +23,38 @@ const (
 	logExportFileRetention = 24 * time.Hour
 	// logExportWriteBuffer 是 CSV 写入缓冲区大小。
 	logExportWriteBuffer = 1 << 22
+
+	// logExportPauseEvery / logExportPause 给导出限速：每写 2000 行让出
+	// 20ms，峰值压到约 10 万行/秒，避免和在线请求抢 MySQL 与 CPU。
+	logExportPauseEvery = 2000
+	logExportPause      = 20 * time.Millisecond
+	// logExportMaxDuration 是单个导出任务的最长运行时间，超时即中止，
+	// 防止坏任务长期占住全局唯一的导出名额。
+	logExportMaxDuration = 30 * time.Minute
+	// logExportDirMaxBytes 是导出目录的总量上限（2GB）。超过时先删最旧的
+	// 文件；磁盘写满是唯一能把整站拖崩的方式，这里必须留硬边界。
+	logExportDirMaxBytes int64 = 2 << 30
+	// logExportCooldown 与 logExportHourlyLimit 限制单个用户的导出频率。
+	logExportCooldown    = 5 * time.Minute
+	logExportHourlyLimit = 3
+)
+
+// logExportRowLimitMessage 是超过行数上限时给客户看的说明。
+const logExportRowLimitMessage = "单次导出最多 100 万行，请缩小时间范围或增加筛选条件后重试"
+
+var (
+	// logExportMaxRows 是单次导出的硬上限。ai 节点一天几万条日志，放开到
+	// 全年会把文件写到上 GB、跑十几分钟；宁可让客户缩小范围，也不让一次
+	// 导出吃掉整台机器的磁盘和数据库带宽。用变量而非常量，便于单测调小验证。
+	logExportMaxRows int64 = 1_000_000
+	// errLogExportRowLimit 是内部哨兵：命中行数上限时中止导出并给出可读提示。
+	errLogExportRowLimit = errors.New("log export row limit exceeded")
+	// ErrLogExportBusy 表示全局唯一的导出名额正被另一个用户占用。
+	ErrLogExportBusy = errors.New("另一个导出任务正在进行，请等它结束后再试")
+	// ErrLogExportCooldown 表示同一用户两次导出间隔不足。
+	ErrLogExportCooldown = errors.New("两次导出之间至少间隔 5 分钟，请稍后再试")
+	// ErrLogExportHourlyLimit 表示同一用户一小时内导出次数超限。
+	ErrLogExportHourlyLimit = errors.New("每小时最多导出 3 次，请稍后再试")
 )
 
 // logExportStateInterval 控制进度写库的频率。导出可能有几百万行，按行写库
@@ -93,6 +126,41 @@ func (logExportHandler) Run(ctx context.Context, task *model.SystemTask, runnerI
 
 func init() {
 	RegisterSystemTaskHandler(logExportHandler{})
+}
+
+// EnqueueLogExport 入队一次导出，并在同一处兜住三件事：
+//  1. 全局唯一：已有导出在跑时，同一用户复用该任务（前端继续轮询），
+//     其他用户直接得到 ErrLogExportBusy，不能借别人的任务号空转；
+//  2. 频率限制：同用户 5 分钟内不能重复发起，每小时最多 3 次；
+//  3. 与入队并行时的竞争：EnqueueSystemTask 返回的若是别人的任务，同样报忙。
+func EnqueueLogExport(payload LogExportPayload) (*model.SystemTask, bool, error) {
+	active, err := model.GetActiveSystemTask(model.SystemTaskTypeLogExport)
+	if err != nil {
+		return nil, false, err
+	}
+	if active != nil {
+		activePayload := LogExportPayload{}
+		if active.DecodePayload(&activePayload) == nil && activePayload.UserId == payload.UserId {
+			return active, false, nil
+		}
+		return nil, false, ErrLogExportBusy
+	}
+
+	if err := ReserveLogExportSlot(payload.UserId); err != nil {
+		return nil, false, err
+	}
+
+	task, created, err := EnqueueSystemTask(model.SystemTaskTypeLogExport, payload)
+	if err != nil {
+		return nil, false, err
+	}
+	if !created && task != nil {
+		activePayload := LogExportPayload{}
+		if task.DecodePayload(&activePayload) == nil && activePayload.UserId != payload.UserId {
+			return nil, false, ErrLogExportBusy
+		}
+	}
+	return task, created, nil
 }
 
 // LogExportDir 返回导出文件的落盘目录。优先用 data 卷（容器里挂载为
@@ -198,15 +266,81 @@ func pruneLogExportFiles(dir string) {
 	}
 }
 
-func runLogExportTask(ctx context.Context, task *model.SystemTask, runnerID string) {
+type logExportFileInfo struct {
+	path    string
+	size    int64
+	modTime time.Time
+}
+
+// enforceLogExportDirCap 把导出目录的总量压到上限内：超限时从最旧的文件开始
+// 删。导出文件都是可再生成的临时产物，宁可早删，也不能让磁盘写满。
+func enforceLogExportDirCap(dir string, capBytes int64) int64 {
+	if capBytes <= 0 {
+		return 0
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	files := make([]logExportFileInfo, 0, len(entries))
+	var total int64
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".csv" {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		files = append(files, logExportFileInfo{
+			path:    filepath.Join(dir, entry.Name()),
+			size:    info.Size(),
+			modTime: info.ModTime(),
+		})
+		total += info.Size()
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].modTime.Before(files[j].modTime) })
+	for _, file := range files {
+		if total <= capBytes {
+			break
+		}
+		if removeErr := os.Remove(file.path); removeErr == nil {
+			total -= file.size
+		}
+	}
+	return total
+}
+
+// logExportSleep 让导出主动放慢节奏，同时保持可取消。
+func logExportSleep(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func runLogExportTask(parent context.Context, task *model.SystemTask, runnerID string) {
 	payload := LogExportPayload{}
 	if err := task.DecodePayload(&payload); err != nil {
 		logSystemTaskFinish(task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return
 	}
 
+	// 单个导出最长跑 30 分钟：坏任务不能长期占住全局唯一的导出名额。
+	ctx, cancel := context.WithTimeout(parent, logExportMaxDuration)
+	defer cancel()
+
 	dir := LogExportDir()
 	pruneLogExportFiles(dir)
+	if remaining := enforceLogExportDirCap(dir, logExportDirMaxBytes); remaining >= logExportDirMaxBytes {
+		logSystemTaskFinish(task, runnerID, model.SystemTaskStatusFailed, nil,
+			errors.New("导出目录空间已满，请稍后重试（系统会自动清理超过 24 小时的导出文件）"))
+		return
+	}
 	path := LogExportFilePath(task.TaskID)
 
 	file, err := os.Create(path)
@@ -247,7 +381,17 @@ func runLogExportTask(ctx context.Context, task *model.SystemTask, runnerID stri
 			return err
 		}
 		rows++
+		if rows > logExportMaxRows {
+			return errLogExportRowLimit
+		}
 		reportState(false)
+		// 每 2000 行让出 20ms，把导出压成后台低优先级任务：慢一点没关系，
+		// 不能把在线请求的数据库连接和 CPU 抢光。
+		if rows%logExportPauseEvery == 0 {
+			if err := logExportSleep(ctx, logExportPause); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
@@ -274,15 +418,22 @@ func runLogExportTask(ctx context.Context, task *model.SystemTask, runnerID stri
 	closeErr := file.Close()
 
 	if ctx.Err() != nil {
-		// 任务被取消（容器重启、租约丢失）：清掉半成品，不留脏文件。
+		// 任务被取消（容器重启、租约丢失）或超时：清掉半成品，不留脏文件。
 		_ = os.Remove(path)
-		logSystemTaskFinish(task, runnerID, model.SystemTaskStatusFailed, nil, ctx.Err())
+		reason := ctx.Err()
+		if errors.Is(reason, context.DeadlineExceeded) {
+			reason = errors.New("导出超过 30 分钟仍未完成，已中止，请缩小时间范围或增加筛选条件后重试")
+		}
+		logSystemTaskFinish(task, runnerID, model.SystemTaskStatusFailed, nil, reason)
 		return
 	}
 	if writeErr == nil {
 		writeErr = closeErr
 	}
 	if writeErr != nil {
+		if errors.Is(writeErr, errLogExportRowLimit) {
+			writeErr = errors.New(logExportRowLimitMessage)
+		}
 		_ = os.Remove(path)
 		logSystemTaskFinish(task, runnerID, model.SystemTaskStatusFailed, nil, writeErr)
 		return

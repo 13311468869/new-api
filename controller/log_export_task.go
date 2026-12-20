@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -65,8 +67,19 @@ func createLogExportTask(c *gin.Context, all bool) {
 		payload.Username = filter.Username
 	}
 
-	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeLogExport, payload)
+	task, created, err := service.EnqueueLogExport(payload)
 	if err != nil {
+		// 三件事都属于"稍后再来"：别人正在导出、间隔太短、每小时次数超限。
+		// 返回 429 并给出明确原因，前端直接展示，不让客户误以为是系统坏了。
+		if errors.Is(err, service.ErrLogExportBusy) ||
+			errors.Is(err, service.ErrLogExportCooldown) ||
+			errors.Is(err, service.ErrLogExportHourlyLimit) {
+			c.JSON(http.StatusTooManyRequests, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}

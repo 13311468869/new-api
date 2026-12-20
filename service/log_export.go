@@ -64,3 +64,77 @@ func AcquireLogExportLock(userId int) (release func(), ok bool, err error) {
 		common.RDB.Eval(ctx, logExportLockReleaseScript, []string{key}, owner)
 	}, true, nil
 }
+
+// logExportRates 在未启用 Redis 时充当导出频率限制的本地存储。
+type logExportRateEntry struct {
+	windowStart time.Time
+	count       int
+	lastAt      time.Time
+}
+
+var (
+	logExportRateMu sync.Mutex
+	logExportRates  = map[int]*logExportRateEntry{}
+)
+
+// ReserveLogExportSlot 限制单个用户的导出频率：两次之间至少间隔 5 分钟，
+// 每小时最多 3 次。Redis 跨节点共享计数；未启用 Redis 时退化为进程内计数。
+// 频率限制属于保护性措施，Redis 异常时放行，不因为限流组件故障而挡住导出。
+func ReserveLogExportSlot(userId int) error {
+	if userId <= 0 {
+		return nil
+	}
+	if common.RedisEnabled {
+		ctx := context.Background()
+		cdKey := fmt.Sprintf("log_export_cd:%d", userId)
+		acquired, err := common.RDB.SetNX(ctx, cdKey, 1, logExportCooldown).Result()
+		if err != nil {
+			return nil
+		}
+		if !acquired {
+			return ErrLogExportCooldown
+		}
+		cntKey := fmt.Sprintf("log_export_cnt:%d", userId)
+		n, err := common.RDB.Incr(ctx, cntKey).Result()
+		if err != nil {
+			return nil
+		}
+		if n == 1 {
+			common.RDB.Expire(ctx, cntKey, time.Hour)
+		}
+		if n > logExportHourlyLimit {
+			return ErrLogExportHourlyLimit
+		}
+		return nil
+	}
+
+	now := time.Now()
+	logExportRateMu.Lock()
+	defer logExportRateMu.Unlock()
+	entry := logExportRates[userId]
+	if entry == nil {
+		entry = &logExportRateEntry{windowStart: now}
+		logExportRates[userId] = entry
+	}
+	if !entry.lastAt.IsZero() && now.Sub(entry.lastAt) < logExportCooldown {
+		return ErrLogExportCooldown
+	}
+	if now.Sub(entry.windowStart) >= time.Hour {
+		entry.windowStart = now
+		entry.count = 0
+	}
+	entry.count++
+	entry.lastAt = now
+	if entry.count > logExportHourlyLimit {
+		return ErrLogExportHourlyLimit
+	}
+	return nil
+}
+
+// ResetLogExportRateLimiter 清空进程内的导出频率计数，仅用于测试隔离
+// （生产多节点共享 Redis 计数，单节点重启时冷却窗口重新开始是可接受的）。
+func ResetLogExportRateLimiter() {
+	logExportRateMu.Lock()
+	defer logExportRateMu.Unlock()
+	logExportRates = map[int]*logExportRateEntry{}
+}
