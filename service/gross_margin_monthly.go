@@ -280,8 +280,9 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // 读表只做内存聚合，不再扫日志库，打开页面是毫秒级。
 // 成本用当前进价配置现算，所以管理员改进价后不需要等下一次跑批。
 //
-// excludeUserIds 里的用户在进内存聚合前就被剔除，因此汇总卡片也是过滤后的口径。
-func GetMonthlyMarginReport(month, dimension string, channelId, userId int, excludeUserIds []int) (*GrossMarginReport, error) {
+// userIds 非空时只保留名单里的用户；excludeUserIds 里的用户在进内存聚合前就被剔除，
+// 因此汇总卡片也是过滤后的口径。
+func GetMonthlyMarginReport(month, dimension string, channelId int, userIds []int, excludeUserIds []int) (*GrossMarginReport, error) {
 	month = strings.TrimSpace(month)
 	if month == "" {
 		month = PreviousMonthKey(time.Now())
@@ -302,6 +303,12 @@ func GetMonthlyMarginReport(month, dimension string, channelId, userId int, excl
 	}
 	// 时间段三列不在 ChannelMarginMonthly 上（避免 AutoMigrate 改线上表），单独读一次。
 	segments := model.GetChannelMarginMonthlySegments(month)
+	selected := make(map[int]bool, len(userIds))
+	for _, id := range userIds {
+		if id > 0 {
+			selected[id] = true
+		}
+	}
 	excluded := make(map[int]bool, len(excludeUserIds))
 	for _, id := range excludeUserIds {
 		if id > 0 {
@@ -314,7 +321,7 @@ func GetMonthlyMarginReport(month, dimension string, channelId, userId int, excl
 		if channelId > 0 && row.ChannelId != channelId {
 			continue
 		}
-		if userId > 0 && row.UserId != userId {
+		if len(selected) > 0 && !selected[row.UserId] {
 			continue
 		}
 		if excluded[row.UserId] {
@@ -341,7 +348,7 @@ func GetMonthlyMarginReport(month, dimension string, channelId, userId int, excl
 		Start:          start,
 		End:            end,
 		ChannelId:      channelId,
-		UserId:         userId,
+		UserIds:        userIds,
 		ExcludeUserIds: excludeUserIds,
 		Dimension:      dimension,
 	}, aggs)

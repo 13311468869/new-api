@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -150,6 +151,45 @@ func DeleteChannelModelCostHistory(id int64) error {
 		return errors.New("历史记录 ID 无效")
 	}
 	return DB.Where("id = ?", id).Delete(&ChannelModelCostHistory{}).Error
+}
+
+// UpdateChannelModelCostHistory 只修正一条历史快照的审计字段，
+// 不会改动当前生效的进价配置，也不影响报表成本口径。
+func UpdateChannelModelCostHistory(id int64, req *ChannelModelCostHistory) (*ChannelModelCostHistory, error) {
+	if id <= 0 || req == nil {
+		return nil, errors.New("历史记录 ID 无效")
+	}
+	var existing ChannelModelCostHistory
+	if err := DB.Where("id = ?", id).Limit(1).Find(&existing).Error; err != nil {
+		return nil, err
+	}
+	if existing.Id == 0 {
+		return nil, errors.New("历史记录不存在")
+	}
+	if req.CostMode != ChannelCostModeRatio && req.CostMode != ChannelCostModePrice {
+		return nil, errors.New("成本模式只能是 ratio 或 price")
+	}
+	if req.EffectiveTime <= 0 {
+		return nil, errors.New("生效时间无效")
+	}
+	if req.CostRatio < 0 || req.InputPrice < 0 || req.OutputPrice < 0 {
+		return nil, errors.New("进价不能为负数")
+	}
+	remark := strings.TrimSpace(req.Remark)
+	if len([]rune(remark)) > 255 {
+		remark = string([]rune(remark)[:255])
+	}
+
+	existing.CostMode = req.CostMode
+	existing.CostRatio = req.CostRatio
+	existing.InputPrice = req.InputPrice
+	existing.OutputPrice = req.OutputPrice
+	existing.Remark = remark
+	existing.EffectiveTime = req.EffectiveTime
+	if err := DB.Save(&existing).Error; err != nil {
+		return nil, err
+	}
+	return &existing, nil
 }
 
 func GetChannelModelCosts(channelId int) ([]ChannelModelCost, error) {

@@ -74,6 +74,7 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	declareCostRoute(http.MethodGet, "/report/months", authz.ChannelRead, controller.GetGrossMarginMonths)
 	declareCostRoute(http.MethodPost, "/report/recompute", authz.ChannelWrite, controller.RecomputeGrossMarginMonth)
 	declareCostRoute(http.MethodGet, "/history", authz.ChannelRead, controller.GetChannelModelCostHistories)
+	declareCostRoute(http.MethodPut, "/history", authz.ChannelWrite, controller.UpdateChannelModelCostHistory)
 	declareCostRoute(http.MethodDelete, "/history", authz.ChannelWrite, controller.DeleteChannelModelCostHistory)
 }
 

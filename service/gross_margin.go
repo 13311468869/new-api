@@ -109,6 +109,7 @@ type GrossMarginFilter struct {
 	End            int64
 	ChannelId      int
 	UserId         int
+	UserIds        []int // 多选用户筛选；非空时优先于 UserId
 	ExcludeUserIds []int
 	Dimension      string
 }
@@ -321,7 +322,7 @@ func grossMarginCacheKey(filter GrossMarginFilter) string {
 	if model.DB != nil {
 		dbKey = fmt.Sprintf("%p", model.DB)
 	}
-	return fmt.Sprintf("%s|%d|%d|%d|%d|%s|%s", dbKey, filter.Start, filter.End, filter.ChannelId, filter.UserId, filter.Dimension, excludeKeyPart(filter.ExcludeUserIds))
+	return fmt.Sprintf("%s|%d|%d|%d|%d|%s|%s|%s", dbKey, filter.Start, filter.End, filter.ChannelId, filter.UserId, excludeKeyPart(filter.UserIds), filter.Dimension, excludeKeyPart(filter.ExcludeUserIds))
 }
 
 // excludeKeyPart 把排除名单排好序拼成稳定字符串，保证同一组名单顺序不同也没关系。
@@ -409,7 +410,9 @@ func GetGrossMarginReportWithFilter(filter GrossMarginFilter) (*GrossMarginRepor
 	if filter.ChannelId > 0 {
 		query = query.Where("channel_id = ?", filter.ChannelId)
 	}
-	if filter.UserId > 0 {
+	if len(filter.UserIds) > 0 {
+		query = query.Where("user_id IN ?", filter.UserIds)
+	} else if filter.UserId > 0 {
 		query = query.Where("user_id = ?", filter.UserId)
 	}
 	if len(filter.ExcludeUserIds) > 0 {
@@ -622,12 +625,16 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 		selected = pick(userView)
 	}
 
+	userEcho := filter.UserId
+	if len(filter.UserIds) > 0 {
+		userEcho = filter.UserIds[0]
+	}
 	report := &GrossMarginReport{
 		Start:     filter.Start,
 		End:       filter.End,
 		Dimension: dimension,
 		ChannelId: filter.ChannelId,
-		UserId:    filter.UserId,
+		UserId:    userEcho,
 	}
 	for _, acc := range selected {
 		row := acc.toRow()

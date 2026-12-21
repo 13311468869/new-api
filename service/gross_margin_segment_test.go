@@ -73,7 +73,7 @@ func TestMonthlyMarginSegmentsAndExclude(t *testing.T) {
 		}
 	}
 
-	report, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannelUser, 0, 0, nil)
+	report, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannelUser, 0, nil, nil)
 	if err != nil {
 		t.Fatalf("读取报表失败: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestMonthlyMarginSegmentsAndExclude(t *testing.T) {
 	}
 
 	// 排除用户 2：行消失，汇总同步变小（不能只是隐藏行还留着金额）。
-	excluded, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannelUser, 0, 0, []int{2})
+	excluded, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannelUser, 0, nil, []int{2})
 	if err != nil {
 		t.Fatalf("排除用户后读取失败: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestMonthlyMarginSegmentsAndExclude(t *testing.T) {
 		WHERE user_id = 2`, monthStart.AddDate(0, 0, 15).Unix(), monthStart.AddDate(0, 0, 16).Unix()).Error; err != nil {
 		t.Fatalf("改造时间段失败: %v", err)
 	}
-	split, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannelUser, 0, 0, nil)
+	split, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannelUser, 0, nil, nil)
 	if err != nil {
 		t.Fatalf("按时间段读取失败: %v", err)
 	}

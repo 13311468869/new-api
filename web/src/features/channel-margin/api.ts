@@ -137,16 +137,22 @@ export async function getGrossMarginReport(
   channelId?: number,
   options?: {
     userId?: number
+    userIds?: number[]
     dimension?: GrossMarginDimension
     excludeUserIds?: number[]
   }
 ): Promise<GrossMarginReport> {
   const exclude = (options?.excludeUserIds ?? []).filter((id) => id > 0)
+  const include = (options?.userIds ?? []).filter((id) => id > 0)
   const res = await api.get('/api/channel_cost/report', {
     params: {
       ...(month ? { month } : {}),
       ...(channelId ? { channel_id: channelId } : {}),
-      ...(options?.userId ? { user_id: options.userId } : {}),
+      ...(include.length > 0
+        ? { user_ids: include.join(',') }
+        : options?.userId
+          ? { user_id: options.userId }
+          : {}),
       ...(options?.dimension ? { dimension: options.dimension } : {}),
       ...(exclude.length > 0 ? { exclude_user_ids: exclude.join(',') } : {}),
     },
@@ -172,21 +178,50 @@ export async function deleteChannelCostHistory(id: number): Promise<void> {
   requireServerSuccess(res.data)
 }
 
-// 用户搜索：筛选栏和排除用户都要把用户名换成 ID。
-export async function searchUsersByKeyword(
-  keyword: string
-): Promise<{ id: number; username: string }[]> {
-  const res = await api.get('/api/user/search', {
-    params: { keyword, page_size: 10 },
-  })
+// 修正一条历史快照：只改审计记录，不影响当前生效进价。
+export async function updateChannelCostHistory(
+  id: number,
+  payload: {
+    cost_mode: CostMode
+    cost_ratio: number
+    input_price: number
+    output_price: number
+    remark: string
+    effective_time: number
+  }
+): Promise<ChannelModelCostHistory> {
+  const res = await api.put('/api/channel_cost/history', { id, ...payload })
   requireServerSuccess(res.data)
-  const data = res.data?.data
-  const items = Array.isArray(data) ? data : data?.items
-  if (!Array.isArray(items)) return []
-  return items.map((item: { id?: number; username?: string }) => ({
-    id: Number(item?.id ?? 0),
-    username: String(item?.username ?? ''),
-  }))
+  return res.data?.data as ChannelModelCostHistory
+}
+
+// 用户多选面板要一次列出全部用户；接口每页最多 100 条，这里翻页取全。
+export async function listAllUsers(): Promise<
+  { id: number; username: string }[]
+> {
+  const all: { id: number; username: string }[] = []
+  const seen = new Set<number>()
+  for (let page = 1; page <= 20; page++) {
+    const res = await api.get('/api/user/search', {
+      params: { keyword: '', p: page, page_size: 100 },
+    })
+    requireServerSuccess(res.data)
+    const data = res.data?.data
+    const items = Array.isArray(data) ? data : data?.items
+    if (!Array.isArray(items) || items.length === 0) break
+    for (const item of items) {
+      const id = Number((item as { id?: number })?.id ?? 0)
+      if (id <= 0 || seen.has(id)) continue
+      seen.add(id)
+      all.push({
+        id,
+        username: String((item as { username?: string })?.username ?? id),
+      })
+    }
+    const total = Number(data?.total ?? 0)
+    if (items.length < 100 || (total > 0 && all.length >= total)) break
+  }
+  return all.sort((a, b) => a.id - b.id)
 }
 
 // 已有跑批记录的月份，用于月份下拉。
@@ -197,9 +232,7 @@ export async function getGrossMarginMonths(): Promise<GrossMarginMonthMeta[]> {
 }
 
 // 手动重算某个月：只是把一次跑批排进系统任务队列，后台慢慢跑。
-export async function recomputeGrossMarginMonth(
-  month: string
-): Promise<void> {
+export async function recomputeGrossMarginMonth(month: string): Promise<void> {
   const res = await api.post('/api/channel_cost/report/recompute', { month })
   requireServerSuccess(res.data)
 }

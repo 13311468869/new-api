@@ -31,8 +31,9 @@ import {
   getChannelOptions,
   getGrossMarginMonths,
   getGrossMarginReport,
+  listAllUsers,
   recomputeGrossMarginMonth,
-  searchUsersByKeyword,
+  updateChannelCostHistory,
   upsertChannelCost,
 } from './api'
 import type {
@@ -72,6 +73,20 @@ function formatTimestamp(ts: number): string {
   const d = new Date(ts * 1000)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+// 历史编辑用 datetime-local 输入，来回都按浏览器本地时区换算。
+function toDatetimeLocal(ts: number): string {
+  if (!ts) return ''
+  const d = new Date(ts * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function fromDatetimeLocal(value: string): number {
+  if (!value) return 0
+  const ms = new Date(value).getTime()
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0
 }
 
 // 时间段：跑批按进价窗口切片时才有值；没有就沿用 ai 版的提示文案。
@@ -118,11 +133,176 @@ function downloadCsv(
   URL.revokeObjectURL(url)
 }
 
+// 用户多选面板：搜索框 + 勾选列表。搜索用户与排除用户共用。
+type UserOption = { id: number; username: string }
+
+let userOptionsCache: UserOption[] | null = null
+
+function UserMultiPicker({
+  label,
+  ids,
+  names,
+  onChange,
+  disabledIds = [],
+  tone = 'default',
+  hint,
+}: {
+  label: string
+  ids: number[]
+  names: Record<number, string>
+  onChange: (ids: number[], names: Record<number, string>) => void
+  disabledIds?: number[]
+  tone?: 'default' | 'warn'
+  hint: string
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const [keyword, setKeyword] = useState('')
+  const [users, setUsers] = useState<UserOption[]>(userOptionsCache ?? [])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!open || userOptionsCache) return
+    let cancelled = false
+    setLoading(true)
+    setError('')
+    listAllUsers()
+      .then((list) => {
+        userOptionsCache = list
+        if (!cancelled) setUsers(list)
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
+  function toggle(user: UserOption) {
+    if (disabledIds.includes(user.id)) return
+    if (ids.includes(user.id)) {
+      const nextNames = { ...names }
+      delete nextNames[user.id]
+      onChange(
+        ids.filter((id) => id !== user.id),
+        nextNames
+      )
+      return
+    }
+    onChange([...ids, user.id], { ...names, [user.id]: user.username })
+  }
+
+  const query = keyword.trim().toLowerCase()
+  const matched = users.filter(
+    (user) =>
+      !query ||
+      String(user.id).includes(query) ||
+      user.username.toLowerCase().includes(query)
+  )
+  // 名单里可能有用户列表还没加载到的 ID（比如手工输入），也要能显示并取消。
+  const extras = ids
+    .filter((id) => !users.some((user) => user.id === id))
+    .filter((id) => !query || String(id).includes(query))
+    .map((id) => ({ id, username: names[id] ?? '' }))
+  const options = [...matched, ...extras]
+
+  function commitTyped() {
+    if (options.length > 0) return
+    const asNumber = Number(keyword.trim())
+    if (!Number.isInteger(asNumber) || asNumber <= 0) return
+    toggle({ id: asNumber, username: '' })
+    setKeyword('')
+  }
+
+  return (
+    <div className='relative'>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className={`rounded-md border px-3 py-1.5 text-sm ${
+          ids.length > 0
+            ? tone === 'warn'
+              ? 'border-amber-500/60 text-amber-700'
+              : 'border-primary/60 text-primary'
+            : 'hover:bg-muted'
+        }`}
+      >
+        {label} ({ids.length})
+      </button>
+      {open && (
+        <div className='bg-card absolute left-0 z-20 mt-1 w-80 rounded-lg border p-3 shadow-lg'>
+          <input
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitTyped()
+            }}
+            placeholder={t('搜索用户 ID 或用户名')}
+            className='bg-background mb-2 w-full rounded-md border px-2 py-1.5 text-sm'
+          />
+          {error && <p className='text-destructive mb-2 text-xs'>{error}</p>}
+          <div className='max-h-64 overflow-y-auto'>
+            {loading ? (
+              <p className='text-muted-foreground py-4 text-center text-xs'>
+                {t('加载用户列表...')}
+              </p>
+            ) : options.length === 0 ? (
+              <p className='text-muted-foreground py-4 text-center text-xs'>
+                {t('没有匹配的用户，输入用户 ID 后回车可直接添加')}
+              </p>
+            ) : (
+              options.map((user) => {
+                const checked = ids.includes(user.id)
+                const disabled = disabledIds.includes(user.id)
+                return (
+                  <button
+                    key={user.id}
+                    onClick={() => toggle(user)}
+                    disabled={disabled}
+                    className={`hover:bg-muted flex w-full items-center gap-2 rounded px-1 py-1.5 text-left text-sm ${
+                      disabled ? 'cursor-not-allowed opacity-40' : ''
+                    }`}
+                  >
+                    <span className='inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border'>
+                      {checked ? '✓' : ''}
+                    </span>
+                    <span className='min-w-0 flex-1 truncate'>
+                      {user.username || t('未命名用户')}
+                    </span>
+                    <span className='text-muted-foreground text-xs'>
+                      {user.id}
+                    </span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+          <div className='mt-2 flex items-center justify-between gap-2'>
+            <p className='text-muted-foreground text-[11px]'>{hint}</p>
+            <button
+              onClick={() => onChange([], {})}
+              disabled={ids.length === 0}
+              className='hover:bg-muted shrink-0 rounded-md border px-2 py-1 text-xs disabled:opacity-40'
+            >
+              {t('清除全部')}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function ChannelMargin() {
   const { t } = useTranslation()
   const { models } = usePricingData()
 
-  const [month, setMonth] = useState(() => monthOffset(new Date(), -1))
+  // 默认看当月；若当月还没跑批，页面会提示并给出「重算该月」入口。
+  const [month, setMonth] = useState(() => monthOffset(new Date(), 0))
   const [months, setMonths] = useState<GrossMarginMonthMeta[]>([])
   const [recomputing, setRecomputing] = useState(false)
   const [recomputeMessage, setRecomputeMessage] = useState('')
@@ -133,18 +313,15 @@ export function ChannelMargin() {
   const [reportLoading, setReportLoading] = useState(false)
   const [reportError, setReportError] = useState('')
 
-  // 用户过滤：输入框既接受 ID 也接受用户名，回车后解析成 ID 再查。
-  const [filterUserInput, setFilterUserInput] = useState('')
-  const [filterUserId, setFilterUserId] = useState<number | undefined>()
-  const [filterUserName, setFilterUserName] = useState('')
-  const [userFilterMessage, setUserFilterMessage] = useState('')
+  // 用户筛选：多选，勾选的用户才计入报表；不勾选表示全部用户。
+  const [filterUserIds, setFilterUserIds] = useState<number[]>([])
+  const [filterUserNames, setFilterUserNames] = useState<
+    Record<number, string>
+  >({})
 
-  // 排除用户：点按钮弹出面板，回车把 ID / 用户名加进名单。
+  // 排除用户：多选，被排除的用户不计入明细，也不计入汇总。
   const [excludeIds, setExcludeIds] = useState<number[]>([])
   const [excludeNames, setExcludeNames] = useState<Record<number, string>>({})
-  const [excludeOpen, setExcludeOpen] = useState(false)
-  const [excludeInput, setExcludeInput] = useState('')
-  const [excludeMessage, setExcludeMessage] = useState('')
 
   const [filterModel, setFilterModel] = useState('')
   const [page, setPage] = useState(1)
@@ -165,6 +342,17 @@ export function ChannelMargin() {
   )
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
+  // 历史快照编辑：只改这条审计记录，不动当前生效进价。
+  const [editingHistory, setEditingHistory] =
+    useState<ChannelModelCostHistory | null>(null)
+  const [editHistoryMode, setEditHistoryMode] = useState<CostMode>('ratio')
+  const [editHistoryRatio, setEditHistoryRatio] = useState('')
+  const [editHistoryInput, setEditHistoryInput] = useState('')
+  const [editHistoryOutput, setEditHistoryOutput] = useState('')
+  const [editHistoryRemark, setEditHistoryRemark] = useState('')
+  const [editHistoryEffective, setEditHistoryEffective] = useState('')
+  const [editHistorySaving, setEditHistorySaving] = useState(false)
+  const [editHistoryMessage, setEditHistoryMessage] = useState('')
 
   // 新增/编辑表单
   const [channelId, setChannelId] = useState('')
@@ -178,11 +366,12 @@ export function ChannelMargin() {
   const [formMessage, setFormMessage] = useState('')
 
   const excludeKey = excludeIds.join(',')
+  const filterUserKey = filterUserIds.join(',')
 
   async function loadReport(
     currentMonth: string = month,
     channel: string = filterChannel,
-    userId: number | undefined = filterUserId,
+    userIds: number[] = filterUserIds,
     dim: GrossMarginDimension = dimension,
     exclude: number[] = excludeIds
   ) {
@@ -193,7 +382,7 @@ export function ChannelMargin() {
         await getGrossMarginReport(
           currentMonth,
           channel ? Number(channel) : undefined,
-          { userId, dimension: dim, excludeUserIds: exclude }
+          { userIds, dimension: dim, excludeUserIds: exclude }
         )
       )
       setPage(1)
@@ -226,7 +415,7 @@ export function ChannelMargin() {
   useEffect(() => {
     void loadReport()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [month, filterChannel, filterUserId, dimension, excludeKey])
+  }, [month, filterChannel, filterUserKey, dimension, excludeKey])
 
   useEffect(() => {
     void loadCosts()
@@ -255,6 +444,14 @@ export function ChannelMargin() {
     for (const c of channelOptions) map.set(c.id, c.name)
     return map
   }, [channelOptions])
+
+  // 渠道名兜底：月度表里的 channel_name 可能为空（渠道被删或改名前的旧数据），
+  // 再用当前渠道列表补一次；都取不到就明确显示「未命名渠道」，不再只剩一个数字。
+  function channelLabel(id: number, name?: string): string {
+    const resolved =
+      (name ?? '').trim() || (channelNameById.get(id) ?? '').trim()
+    return resolved ? `${id} ${resolved}` : `#${id}（未命名渠道）`
+  }
 
   // 模型下拉的候选来自当前报表，和 ai 版一致：只列这个月真跑过的模型。
   const reportModelOptions = useMemo(() => {
@@ -285,72 +482,15 @@ export function ChannelMargin() {
     currentPage * PAGE_SIZE
   )
 
-  // 把「ID 或用户名」解析成 ID：纯数字直接用，否则走一次用户搜索。
-  async function resolveUser(raw: string): Promise<{
-    id: number
-    username: string
-  }> {
-    const trimmed = raw.trim()
-    if (!trimmed) throw new Error(t('请输入用户 ID 或用户名'))
-    const asNumber = Number(trimmed)
-    if (Number.isFinite(asNumber) && asNumber > 0) {
-      return { id: Math.floor(asNumber), username: '' }
-    }
-    const hits = await searchUsersByKeyword(trimmed)
-    if (hits.length === 0) throw new Error(t('没有找到这个用户'))
-    return hits[0]
-  }
-
-  async function commitUserFilter() {
-    setUserFilterMessage('')
-    try {
-      const user = await resolveUser(filterUserInput)
-      setFilterUserId(user.id)
-      setFilterUserName(user.username)
-      if (user.username) setFilterUserInput(user.username)
-    } catch (e) {
-      setUserFilterMessage(e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  function clearUserFilter() {
-    setFilterUserInput('')
-    setFilterUserId(undefined)
-    setFilterUserName('')
-    setUserFilterMessage('')
-  }
-
-  async function addExcludedUser() {
-    setExcludeMessage('')
-    try {
-      const user = await resolveUser(excludeInput)
-      if (user.id === filterUserId) {
-        setExcludeMessage(t('不能排除当前正在筛选的用户'))
-        return
-      }
-      setExcludeIds((prev) =>
-        prev.includes(user.id) ? prev : [...prev, user.id]
-      )
-      setExcludeNames((prev) => ({
-        ...prev,
-        [user.id]: user.username || prev[user.id] || '',
-      }))
-      setExcludeInput('')
-    } catch (e) {
-      setExcludeMessage(e instanceof Error ? e.message : String(e))
-    }
-  }
-
-  function removeExcludedUser(id: number) {
-    setExcludeIds((prev) => prev.filter((item) => item !== id))
-  }
-
   async function handleRecompute() {
     if (
       !window.confirm(
-        t('确认重算 {{month}} 的毛利明细？跑批在后台进行，完成前页面显示旧数据。', {
-          month,
-        })
+        t(
+          '确认重算 {{month}} 的毛利明细？跑批在后台进行，完成前页面显示旧数据。',
+          {
+            month,
+          }
+        )
       )
     ) {
       return
@@ -386,7 +526,7 @@ export function ChannelMargin() {
       t('毛利率'),
     ]
     const rows = filteredItems.map((item) => [
-      `${item.channel_id} ${item.channel_name || ''}`.trim(),
+      channelLabel(item.channel_id, item.channel_name),
       item.user_id > 0 ? `${item.user_id} ${item.username || ''}`.trim() : '—',
       item.model_name,
       segmentText(item.segment_start, item.segment_end),
@@ -413,7 +553,7 @@ export function ChannelMargin() {
       t('更新时间'),
     ]
     const rows = costs.map((item) => [
-      `${item.channel_id} ${channelNameById.get(item.channel_id) ?? ''}`.trim(),
+      channelLabel(item.channel_id),
       item.model_name,
       item.cost_mode === 'price' ? t('绝对单价') : t('官方价折扣'),
       item.cost_mode === 'price'
@@ -426,7 +566,10 @@ export function ChannelMargin() {
   }
 
   async function openHistory(item: ChannelModelCost) {
-    setHistoryTarget({ channelId: item.channel_id, modelName: item.model_name })
+    setHistoryTarget({
+      channelId: item.channel_id,
+      modelName: item.model_name,
+    })
     setHistoryItems([])
     setHistoryError('')
     setHistoryLoading(true)
@@ -453,6 +596,61 @@ export function ChannelMargin() {
       )
     } catch (e) {
       setHistoryError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  function openHistoryEdit(item: ChannelModelCostHistory) {
+    setEditingHistory(item)
+    setEditHistoryMode(item.cost_mode)
+    setEditHistoryRatio(item.cost_ratio ? String(item.cost_ratio) : '')
+    setEditHistoryInput(item.input_price ? String(item.input_price) : '')
+    setEditHistoryOutput(item.output_price ? String(item.output_price) : '')
+    setEditHistoryRemark(item.remark ?? '')
+    setEditHistoryEffective(toDatetimeLocal(item.effective_time))
+    setEditHistoryMessage('')
+  }
+
+  async function saveHistoryEdit() {
+    if (!editingHistory || !historyTarget) return
+    const effectiveTime = fromDatetimeLocal(editHistoryEffective)
+    if (effectiveTime <= 0) {
+      setEditHistoryMessage(t('请选择有效的生效时间'))
+      return
+    }
+    if (editHistoryMode === 'price') {
+      if (Number(editHistoryInput) < 0 || Number(editHistoryOutput) < 0) {
+        setEditHistoryMessage(t('进价不能为负数'))
+        return
+      }
+    } else if (Number(editHistoryRatio) < 0) {
+      setEditHistoryMessage(t('进价折扣不能为负数'))
+      return
+    }
+    setEditHistorySaving(true)
+    setEditHistoryMessage('')
+    try {
+      await updateChannelCostHistory(editingHistory.id, {
+        cost_mode: editHistoryMode,
+        cost_ratio:
+          editHistoryMode === 'ratio' ? Number(editHistoryRatio) || 0 : 0,
+        input_price:
+          editHistoryMode === 'price' ? Number(editHistoryInput) || 0 : 0,
+        output_price:
+          editHistoryMode === 'price' ? Number(editHistoryOutput) || 0 : 0,
+        remark: editHistoryRemark,
+        effective_time: effectiveTime,
+      })
+      setHistoryItems(
+        await getChannelCostHistory(
+          historyTarget.channelId,
+          historyTarget.modelName
+        )
+      )
+      setEditingHistory(null)
+    } catch (e) {
+      setEditHistoryMessage(e instanceof Error ? e.message : String(e))
+    } finally {
+      setEditHistorySaving(false)
     }
   }
 
@@ -519,9 +717,7 @@ export function ChannelMargin() {
 
   // 渠道 + 用户 + 模型/时间段/请求/官方原价/折扣/进价折扣/实收/成本/毛利/毛利率
   const columnCount =
-    (dimension !== 'user' ? 1 : 0) +
-    (dimension !== 'channel' ? 1 : 0) +
-    10
+    (dimension !== 'user' ? 1 : 0) + (dimension !== 'channel' ? 1 : 0) + 10
 
   return (
     <Main>
@@ -558,100 +754,35 @@ export function ChannelMargin() {
               <option value=''>{t('全部渠道')}</option>
               {channelOptions.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.id} {c.name}
+                  {channelLabel(c.id, c.name)}
                 </option>
               ))}
             </select>
 
-            {/* 用户搜索：ID 或用户名，回车生效 */}
-            <div className='relative'>
-              <input
-                value={filterUserInput}
-                onChange={(e) => setFilterUserInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void commitUserFilter()
-                }}
-                placeholder={t('搜索用户 ID 或用户名')}
-                className='bg-background w-44 rounded-md border px-2 py-1.5 text-sm'
-              />
-              {filterUserId !== undefined && (
-                <button
-                  onClick={clearUserFilter}
-                  className='text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 text-xs'
-                  title={t('清除用户筛选')}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-            {filterUserId !== undefined && (
-              <span className='bg-muted rounded-md px-2 py-1 text-xs'>
-                {t('当前用户')}：{filterUserId}
-                {filterUserName ? ` ${filterUserName}` : ''}
-              </span>
-            )}
-            {userFilterMessage && (
-              <span className='text-destructive text-xs'>{userFilterMessage}</span>
-            )}
+            <UserMultiPicker
+              label={t('搜索用户')}
+              ids={filterUserIds}
+              names={filterUserNames}
+              onChange={(ids, names) => {
+                setFilterUserIds(ids)
+                setFilterUserNames(names)
+              }}
+              disabledIds={excludeIds}
+              hint={t('只统计勾选的用户；不勾选表示全部用户。')}
+            />
 
-            {/* 排除用户 */}
-            <div className='relative'>
-              <button
-                onClick={() => setExcludeOpen((v) => !v)}
-                className={`rounded-md border px-3 py-1.5 text-sm ${
-                  excludeIds.length > 0
-                    ? 'border-amber-500/60 text-amber-700'
-                    : 'hover:bg-muted'
-                }`}
-              >
-                {t('排除用户')} ({excludeIds.length})
-              </button>
-              {excludeOpen && (
-                <div className='bg-card absolute left-0 z-20 mt-1 w-72 rounded-lg border p-3 shadow-lg'>
-                  <div className='mb-2 flex items-center gap-2'>
-                    <input
-                      value={excludeInput}
-                      onChange={(e) => setExcludeInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') void addExcludedUser()
-                      }}
-                      placeholder={t('输入用户 ID 或用户名后回车')}
-                      className='bg-background w-full rounded-md border px-2 py-1.5 text-sm'
-                    />
-                  </div>
-                  {excludeMessage && (
-                    <p className='text-destructive mb-2 text-xs'>
-                      {excludeMessage}
-                    </p>
-                  )}
-                  <div className='flex flex-wrap gap-1'>
-                    {excludeIds.map((id) => (
-                      <span
-                        key={id}
-                        className='bg-muted flex items-center gap-1 rounded-md px-2 py-1 text-xs'
-                      >
-                        {id}
-                        {excludeNames[id] ? ` ${excludeNames[id]}` : ''}
-                        <button
-                          onClick={() => removeExcludedUser(id)}
-                          className='text-muted-foreground hover:text-destructive'
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                    {excludeIds.length === 0 && (
-                      <span className='text-muted-foreground text-xs'>
-                        {t('还没有排除任何用户')}
-                      </span>
-                    )}
-                  </div>
-                  <p className='text-muted-foreground mt-2 text-[11px]'>
-                    {t('被排除的用户不进行，也不计入上方汇总。')}
-                  </p>
-                </div>
-              )}
-            </div>
+            <UserMultiPicker
+              label={t('排除用户')}
+              ids={excludeIds}
+              names={excludeNames}
+              onChange={(ids, names) => {
+                setExcludeIds(ids)
+                setExcludeNames(names)
+              }}
+              disabledIds={filterUserIds}
+              tone='warn'
+              hint={t('被排除的用户不计入明细，也不计入上方汇总。')}
+            />
 
             <select
               value={filterModel}
@@ -707,7 +838,9 @@ export function ChannelMargin() {
 
           <div className='text-muted-foreground mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs'>
             <span>
-              {t('每月 1 日 05:00 自动跑批上一个自然月，跑批期间不影响线上业务')}
+              {t(
+                '每月 1 日 05:00 自动跑批上一个自然月，跑批期间不影响线上业务'
+              )}
             </span>
             <span>
               {t('数据生成时间')}：{formatTimestamp(report?.generated_at ?? 0)}
@@ -793,7 +926,7 @@ export function ChannelMargin() {
                       >
                         {dimension !== 'user' && (
                           <td className='px-3 py-2'>
-                            {row.channel_id} {row.channel_name || ''}
+                            {channelLabel(row.channel_id, row.channel_name)}
                           </td>
                         )}
                         {dimension !== 'channel' && (
@@ -804,7 +937,7 @@ export function ChannelMargin() {
                           </td>
                         )}
                         <td className='px-3 py-2'>{row.model_name}</td>
-                        <td className='text-muted-foreground px-3 py-2 whitespace-nowrap text-xs'>
+                        <td className='text-muted-foreground px-3 py-2 text-xs whitespace-nowrap'>
                           {segmentText(row.segment_start, row.segment_end)}
                         </td>
                         <td className='px-3 py-2 text-right'>{row.requests}</td>
@@ -923,12 +1056,13 @@ export function ChannelMargin() {
                 {costs.map((item) => (
                   <tr key={`${item.channel_id}-${item.model_name}`}>
                     <td className='px-3 py-2'>
-                      {item.channel_id}{' '}
-                      {channelNameById.get(item.channel_id) ?? ''}
+                      {channelLabel(item.channel_id)}
                     </td>
                     <td className='px-3 py-2'>{item.model_name}</td>
                     <td className='px-3 py-2'>
-                      {item.cost_mode === 'price' ? t('绝对单价') : t('官方价折扣')}
+                      {item.cost_mode === 'price'
+                        ? t('绝对单价')
+                        : t('官方价折扣')}
                     </td>
                     <td className='px-3 py-2 text-right'>
                       {item.cost_mode === 'price'
@@ -944,19 +1078,19 @@ export function ChannelMargin() {
                     <td className='px-3 py-2 text-right whitespace-nowrap'>
                       <button
                         onClick={() => editItem(item)}
-                        className='hover:underline mr-3 text-xs'
+                        className='mr-3 text-xs hover:underline'
                       >
                         {t('编辑')}
                       </button>
                       <button
                         onClick={() => void openHistory(item)}
-                        className='hover:underline mr-3 text-xs'
+                        className='mr-3 text-xs hover:underline'
                       >
                         {t('历史')}
                       </button>
                       <button
                         onClick={() => void handleDelete(item)}
-                        className='hover:underline text-destructive text-xs'
+                        className='text-destructive text-xs hover:underline'
                       >
                         {t('删除')}
                       </button>
@@ -1002,7 +1136,7 @@ export function ChannelMargin() {
                 <datalist id='cm-channel-options'>
                   {channelOptions.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.id} {c.name}
+                      {channelLabel(c.id, c.name)}
                     </option>
                   ))}
                 </datalist>
@@ -1020,7 +1154,9 @@ export function ChannelMargin() {
                 />
               </label>
               <label className='text-xs'>
-                <div className='text-muted-foreground mb-1'>{t('计费模式')}</div>
+                <div className='text-muted-foreground mb-1'>
+                  {t('计费模式')}
+                </div>
                 <select
                   value={mode}
                   onChange={(e) => setMode(e.target.value as CostMode)}
@@ -1099,7 +1235,7 @@ export function ChannelMargin() {
               <div>
                 <div className='font-semibold'>{t('进价变更历史')}</div>
                 <div className='text-muted-foreground mt-1 text-xs'>
-                  {historyTarget.channelId} {channelNameById.get(historyTarget.channelId) ?? ''}
+                  {channelLabel(historyTarget.channelId)}
                   {' · '}
                   {historyTarget.modelName}
                 </div>
@@ -1140,7 +1276,9 @@ export function ChannelMargin() {
                         {formatTimestamp(item.effective_time)}
                       </td>
                       <td className='px-2 py-2'>
-                        {item.cost_mode === 'price' ? t('绝对单价') : t('官方价折扣')}
+                        {item.cost_mode === 'price'
+                          ? t('绝对单价')
+                          : t('官方价折扣')}
                       </td>
                       <td className='px-2 py-2 text-right'>
                         {item.cost_mode === 'price'
@@ -1155,8 +1293,14 @@ export function ChannelMargin() {
                       </td>
                       <td className='px-2 py-2 text-right'>
                         <button
+                          onClick={() => openHistoryEdit(item)}
+                          className='mr-3 text-xs hover:underline'
+                        >
+                          {t('编辑')}
+                        </button>
+                        <button
                           onClick={() => void removeHistory(item.id)}
-                          className='hover:underline text-destructive text-xs'
+                          className='text-destructive text-xs hover:underline'
                         >
                           {t('删除')}
                         </button>
@@ -1166,6 +1310,114 @@ export function ChannelMargin() {
                 </tbody>
               </table>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 历史快照编辑弹层：只改审计记录 */}
+      {editingHistory && (
+        <div className='fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4'>
+          <div className='bg-card w-full max-w-lg rounded-xl border p-4 shadow-xl'>
+            <div className='mb-1 font-semibold'>{t('编辑进价历史')}</div>
+            <div className='text-muted-foreground mb-1 text-xs'>
+              {channelLabel(editingHistory.channel_id)} ·{' '}
+              {editingHistory.model_name}
+            </div>
+            <p className='text-muted-foreground mb-3 text-xs'>
+              {t(
+                '只修正这条历史快照，不影响当前生效进价，也不改变报表成本；如需调整现价请用列表里的「编辑」。'
+              )}
+            </p>
+            <div className='grid gap-3'>
+              <label className='grid gap-1 text-sm'>
+                <span>{t('生效时间')}</span>
+                <input
+                  type='datetime-local'
+                  value={editHistoryEffective}
+                  onChange={(e) => setEditHistoryEffective(e.target.value)}
+                  className='bg-background rounded-md border px-2 py-1.5 text-sm'
+                />
+              </label>
+              <label className='grid gap-1 text-sm'>
+                <span>{t('模式')}</span>
+                <select
+                  value={editHistoryMode}
+                  onChange={(e) =>
+                    setEditHistoryMode(e.target.value as CostMode)
+                  }
+                  className='bg-background rounded-md border px-2 py-1.5 text-sm'
+                >
+                  <option value='ratio'>{t('官方价折扣')}</option>
+                  <option value='price'>{t('绝对单价')}</option>
+                </select>
+              </label>
+              {editHistoryMode === 'ratio' ? (
+                <label className='grid gap-1 text-sm'>
+                  <span>{t('进价折扣')}</span>
+                  <input
+                    type='number'
+                    min='0'
+                    step='0.01'
+                    value={editHistoryRatio}
+                    onChange={(e) => setEditHistoryRatio(e.target.value)}
+                    className='bg-background rounded-md border px-2 py-1.5 text-sm'
+                  />
+                </label>
+              ) : (
+                <div className='grid grid-cols-2 gap-3'>
+                  <label className='grid gap-1 text-sm'>
+                    <span>{t('输入单价')}</span>
+                    <input
+                      type='number'
+                      min='0'
+                      step='0.000001'
+                      value={editHistoryInput}
+                      onChange={(e) => setEditHistoryInput(e.target.value)}
+                      className='bg-background rounded-md border px-2 py-1.5 text-sm'
+                    />
+                  </label>
+                  <label className='grid gap-1 text-sm'>
+                    <span>{t('输出单价')}</span>
+                    <input
+                      type='number'
+                      min='0'
+                      step='0.000001'
+                      value={editHistoryOutput}
+                      onChange={(e) => setEditHistoryOutput(e.target.value)}
+                      className='bg-background rounded-md border px-2 py-1.5 text-sm'
+                    />
+                  </label>
+                </div>
+              )}
+              <label className='grid gap-1 text-sm'>
+                <span>{t('备注')}</span>
+                <input
+                  value={editHistoryRemark}
+                  onChange={(e) => setEditHistoryRemark(e.target.value)}
+                  className='bg-background rounded-md border px-2 py-1.5 text-sm'
+                />
+              </label>
+            </div>
+            {editHistoryMessage && (
+              <p className='text-destructive mt-3 text-xs'>
+                {editHistoryMessage}
+              </p>
+            )}
+            <div className='mt-4 flex justify-end gap-2'>
+              <button
+                onClick={() => setEditingHistory(null)}
+                className='hover:bg-muted rounded-md border px-3 py-1.5 text-sm'
+              >
+                {t('取消')}
+              </button>
+              <button
+                onClick={() => void saveHistoryEdit()}
+                disabled={editHistorySaving}
+                className='bg-primary text-primary-foreground rounded-md px-3 py-1.5 text-sm disabled:opacity-50'
+              >
+                {editHistorySaving ? t('保存中...') : t('保存')}
+              </button>
+            </div>
           </div>
         </div>
       )}

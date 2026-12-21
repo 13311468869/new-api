@@ -56,14 +56,20 @@ func DeleteChannelModelCost(c *gin.Context) {
 // GetGrossMarginReport 读取某个月的毛利报表（自然月口径）。
 // 数据来自月度跑批结果 channel_margin_monthly，不再现场扫日志库。
 // month 为空默认上一个月；dimension 支持 channel / channel_user（默认） / user。
+// user_ids 传逗号分隔的用户 ID（多选筛选，兼容旧的单个 user_id）；
 // exclude_user_ids 传逗号分隔的用户 ID，被排除的用户不进行也不计入汇总。
 func GetGrossMarginReport(c *gin.Context) {
 	month := c.Query("month")
 	channelId, _ := strconv.Atoi(c.Query("channel_id"))
-	userId, _ := strconv.Atoi(c.Query("user_id"))
+	userIds := parseIdList(c.Query("user_ids"))
+	if len(userIds) == 0 {
+		if userId, _ := strconv.Atoi(c.Query("user_id")); userId > 0 {
+			userIds = []int{userId}
+		}
+	}
 	dimension := c.DefaultQuery("dimension", service.GrossMarginDimensionChannelUser)
 	excludeUserIds := parseIdList(c.Query("exclude_user_ids"))
-	report, err := service.GetMonthlyMarginReport(month, dimension, channelId, userId, excludeUserIds)
+	report, err := service.GetMonthlyMarginReport(month, dimension, channelId, userIds, excludeUserIds)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -118,6 +124,40 @@ func DeleteChannelModelCostHistory(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, nil)
+}
+
+// UpdateChannelModelCostHistory 修正一条进价历史快照（仅审计记录，不改当前进价）。
+func UpdateChannelModelCostHistory(c *gin.Context) {
+	var req struct {
+		Id            int64   `json:"id"`
+		CostMode      string  `json:"cost_mode"`
+		CostRatio     float64 `json:"cost_ratio"`
+		InputPrice    float64 `json:"input_price"`
+		OutputPrice   float64 `json:"output_price"`
+		Remark        string  `json:"remark"`
+		EffectiveTime int64   `json:"effective_time"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	id := req.Id
+	if id <= 0 {
+		id, _ = strconv.ParseInt(c.Query("id"), 10, 64)
+	}
+	item, err := model.UpdateChannelModelCostHistory(id, &model.ChannelModelCostHistory{
+		CostMode:      strings.TrimSpace(req.CostMode),
+		CostRatio:     req.CostRatio,
+		InputPrice:    req.InputPrice,
+		OutputPrice:   req.OutputPrice,
+		Remark:        req.Remark,
+		EffectiveTime: req.EffectiveTime,
+	})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, item)
 }
 
 // GetGrossMarginMonths 返回已有跑批记录的月份列表，供前端月份下拉使用。
