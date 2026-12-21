@@ -36,5 +36,6 @@ user_model_discounts
 #
 # --- 被推荐人余额不足邮件提醒（2026-12-21 新增） ---
 /api/user/aff/customers
+low-balance-reminder
 low_balance_reminder_threshold
 余额不足邮件提醒
