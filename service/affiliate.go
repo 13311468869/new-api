@@ -2,8 +2,10 @@ package service
 
 import (
 	"fmt"
+	"math"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -22,6 +24,10 @@ type AffiliateCustomer struct {
 	// 折扣概况：该客户启用中的折扣条数与最低倍率（0 表示没有任何折扣）。
 	DiscountCount    int64   `json:"discount_count"`
 	MinDiscountRatio float64 `json:"min_discount_ratio"`
+
+	// 余额不足邮件提醒：阈值以 quota 为单位，0 表示未启用。
+	LowBalanceReminderThreshold  int64 `json:"low_balance_reminder_threshold"`
+	LowBalanceReminderLastSentAt int64 `json:"low_balance_reminder_last_sent_at"`
 }
 
 // AffiliateModelUsage 是一个客户在某个模型上的当月消费。
@@ -73,7 +79,7 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 
 	var customers []AffiliateCustomer
 	err = model.DB.Model(&model.User{}).
-		Select("id as user_id, username, IFNULL(display_name,'') as display_name, quota, status, created_at").
+		Select("id as user_id, username, IFNULL(display_name,'') as display_name, quota, status, created_at, low_balance_reminder_threshold, low_balance_reminder_last_sent_at").
 		Where("inviter_id = ?", inviterId).
 		Order("created_at DESC, id DESC").
 		Offset((page - 1) * pageSize).Limit(pageSize).
@@ -230,6 +236,42 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 	summary.MonthRequests = row.Requests
 	summary.MonthQuota = row.Quota
 	return summary, nil
+}
+
+// SetAffiliateCustomerLowBalanceReminder 设置某个客户（被推荐人）的余额不足邮件提醒阈值。
+// thresholdYuan 为展示金额（元），内部按 QuotaPerUnit 换算成 quota 存储；enabled=false 时清零关闭。
+func SetAffiliateCustomerLowBalanceReminder(inviterId, customerId int, enabled bool, thresholdYuan float64) error {
+	if inviterId <= 0 || customerId <= 0 {
+		return fmt.Errorf("invalid customer")
+	}
+
+	var count int64
+	if err := model.DB.Model(&model.User{}).
+		Where("id = ? AND inviter_id = ?", customerId, inviterId).
+		Count(&count).Error; err != nil {
+		return err
+	}
+	if count == 0 {
+		return fmt.Errorf("该用户不在你的客户列表中")
+	}
+
+	var thresholdQuota int64
+	if enabled {
+		if math.IsNaN(thresholdYuan) || math.IsInf(thresholdYuan, 0) || thresholdYuan <= 0 {
+			return fmt.Errorf("提醒阈值必须大于 0")
+		}
+		if thresholdYuan > 1000000 {
+			return fmt.Errorf("提醒阈值过大")
+		}
+		thresholdQuota = int64(math.Round(thresholdYuan * common.QuotaPerUnit))
+		if thresholdQuota <= 0 {
+			return fmt.Errorf("提醒阈值必须大于 0")
+		}
+	}
+
+	return model.DB.Model(&model.User{}).
+		Where("id = ? AND inviter_id = ?", customerId, inviterId).
+		Update("low_balance_reminder_threshold", thresholdQuota).Error
 }
 
 // GetAffiliateCustomerDiscounts 返回某个客户的折扣配置明细（含停用项与指定渠道），

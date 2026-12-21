@@ -167,6 +167,9 @@ func main() {
 	// Subscription quota reset task (daily/weekly/monthly/custom)
 	service.StartSubscriptionQuotaResetTask()
 
+	// 被推荐人余额不足邮件提醒（每天最多一次，仅 master 节点执行）
+	service.StartLowBalanceReminderTask()
+
 	// Report this process as a system instance so the System Info page can show
 	// all currently alive nodes in multi-instance deployments.
 	service.StartSystemInstanceReporter()

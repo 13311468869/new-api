@@ -2,6 +2,7 @@ package service
 
 import (
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 
@@ -278,5 +279,105 @@ func TestAffiliateCustomerDiscounts(t *testing.T) {
 	}
 	if _, err := GetAffiliateCustomerDiscounts(0, 40); err == nil {
 		t.Fatalf("非法推荐人应当报错")
+	}
+}
+
+func TestSetAffiliateCustomerLowBalanceReminder(t *testing.T) {
+	db := setupAffiliateDB(t)
+	users := []model.User{
+		{Id: 1, Username: "boss", AffCode: "B001"},
+		{Id: 2, Username: "other", AffCode: "B002"},
+		{Id: 10, Username: "custA", AffCode: "C010", InviterId: 1, Quota: 100, Status: 1},
+		{Id: 12, Username: "custC", AffCode: "C012", InviterId: 2, Quota: 100, Status: 1},
+	}
+	if err := db.Create(&users).Error; err != nil {
+		t.Fatalf("写入用户失败: %v", err)
+	}
+
+	if err := SetAffiliateCustomerLowBalanceReminder(1, 10, true, 10); err != nil {
+		t.Fatalf("设置提醒阈值失败: %v", err)
+	}
+	var customer model.User
+	if err := db.First(&customer, 10).Error; err != nil {
+		t.Fatalf("读取客户失败: %v", err)
+	}
+	if customer.LowBalanceReminderThreshold != 5000000 {
+		t.Fatalf("阈值换算错误，得到 %d", customer.LowBalanceReminderThreshold)
+	}
+
+	customers, _, err := GetAffiliateCustomers(1, "", 1, 20)
+	if err != nil {
+		t.Fatalf("查询客户失败: %v", err)
+	}
+	if len(customers) != 1 || customers[0].LowBalanceReminderThreshold != 5000000 {
+		t.Fatalf("客户列表应返回提醒阈值，得到 %+v", customers)
+	}
+
+	if err := SetAffiliateCustomerLowBalanceReminder(1, 10, false, 0); err != nil {
+		t.Fatalf("关闭提醒失败: %v", err)
+	}
+	if err := db.First(&customer, 10).Error; err != nil {
+		t.Fatalf("读取客户失败: %v", err)
+	}
+	if customer.LowBalanceReminderThreshold != 0 {
+		t.Fatalf("关闭后阈值应为 0，得到 %d", customer.LowBalanceReminderThreshold)
+	}
+
+	if err := SetAffiliateCustomerLowBalanceReminder(1, 10, true, 0); err == nil {
+		t.Fatalf("启用时阈值为 0 应当报错")
+	}
+	if err := SetAffiliateCustomerLowBalanceReminder(1, 12, true, 10); err == nil {
+		t.Fatalf("越权设置应当报错")
+	}
+}
+
+func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
+	db := setupAffiliateDB(t)
+	customer := model.User{
+		Id:                          20,
+		Username:                    "cust",
+		Email:                       "cust@example.com",
+		InviterId:                   1,
+		Quota:                       100,
+		Status:                      1,
+		LowBalanceReminderThreshold: 5000000,
+	}
+	if err := db.Create(&customer).Error; err != nil {
+		t.Fatalf("写入客户失败: %v", err)
+	}
+
+	sent := 0
+	previousSend := lowBalanceReminderSendEmail
+	lowBalanceReminderSendEmail = func(subject, receiver, content string) error {
+		sent++
+		if receiver != "cust@example.com" {
+			t.Fatalf("收件人错误: %s", receiver)
+		}
+		return nil
+	}
+	t.Cleanup(func() { lowBalanceReminderSendEmail = previousSend })
+
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if err := sendLowBalanceReminderEmail(&customer, todayStart, now); err != nil {
+		t.Fatalf("发送提醒失败: %v", err)
+	}
+	if sent != 1 {
+		t.Fatalf("首次应发送 1 封，得到 %d", sent)
+	}
+	var updated model.User
+	if err := db.First(&updated, customer.Id).Error; err != nil {
+		t.Fatalf("读取客户失败: %v", err)
+	}
+	if updated.LowBalanceReminderLastSentAt == 0 {
+		t.Fatalf("发送后应记录提醒时间")
+	}
+
+	customer.LowBalanceReminderLastSentAt = updated.LowBalanceReminderLastSentAt
+	if err := sendLowBalanceReminderEmail(&customer, todayStart, now); err != nil {
+		t.Fatalf("重复发送失败: %v", err)
+	}
+	if sent != 1 {
+		t.Fatalf("同一天不应重复发送，得到 %d", sent)
 	}
 }

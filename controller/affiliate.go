@@ -49,6 +49,28 @@ func GetAffiliateSummary(c *gin.Context) {
 	common.ApiSuccess(c, summary)
 }
 
+// UpdateAffiliateCustomerLowBalanceReminder 设置某个客户的余额不足邮件提醒阈值。
+func UpdateAffiliateCustomerLowBalanceReminder(c *gin.Context) {
+	customerId, err := strconv.Atoi(c.Param("id"))
+	if err != nil || customerId <= 0 {
+		common.ApiErrorMsg(c, "客户 ID 不合法")
+		return
+	}
+	var req struct {
+		Enabled   bool    `json:"enabled"`
+		Threshold float64 `json:"threshold"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorMsg(c, "参数不合法")
+		return
+	}
+	if err := service.SetAffiliateCustomerLowBalanceReminder(c.GetInt("id"), customerId, req.Enabled, req.Threshold); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
 // GetAffiliateCustomerDiscounts 返回单个客户的折扣配置明细（只读，含停用项）。
 func GetAffiliateCustomerDiscounts(c *gin.Context) {
 	customerId, err := strconv.Atoi(c.Param("id"))

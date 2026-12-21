@@ -14,6 +14,9 @@ export type AffiliateCustomer = {
   last_active_at: number
   discount_count: number
   min_discount_ratio: number
+  // 余额不足邮件提醒：阈值以 quota 为单位，0 表示未启用。
+  low_balance_reminder_threshold: number
+  low_balance_reminder_last_sent_at: number
 }
 
 export type AffiliateModelUsage = {
@@ -104,4 +107,17 @@ export async function getAffiliateCustomerDiscounts(
   const res = await api.get(`/api/user/aff/customers/${customerId}/discounts`)
   requireServerSuccess(res.data)
   return (res.data?.data ?? []) as AffiliateDiscount[]
+}
+
+// 设置某个客户的余额不足邮件提醒；threshold 单位为元，enabled=false 时关闭。
+export async function setAffiliateCustomerLowBalanceReminder(
+  customerId: number,
+  enabled: boolean,
+  threshold: number
+): Promise<void> {
+  const res = await api.put(
+    `/api/user/aff/customers/${customerId}/low-balance-reminder`,
+    { enabled, threshold }
+  )
+  requireServerSuccess(res.data)
 }

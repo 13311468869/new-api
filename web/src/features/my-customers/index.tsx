@@ -11,6 +11,7 @@ import {
   getAffiliateCustomerUsage,
   getAffiliateCustomers,
   getAffiliateSummary,
+  setAffiliateCustomerLowBalanceReminder,
 } from './api'
 import type {
   AffiliateCustomer,
@@ -96,6 +97,14 @@ export function MyCustomers() {
   const [discountLoading, setDiscountLoading] = useState(false)
   const [discountError, setDiscountError] = useState('')
 
+  const [reminderOpen, setReminderOpen] = useState(false)
+  const [reminderTarget, setReminderTarget] =
+    useState<AffiliateCustomer | null>(null)
+  const [reminderEnabled, setReminderEnabled] = useState(false)
+  const [reminderThreshold, setReminderThreshold] = useState('10')
+  const [reminderSaving, setReminderSaving] = useState(false)
+  const [reminderError, setReminderError] = useState('')
+
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   const load = async (nextPage: number, nextMonth: string) => {
@@ -153,6 +162,45 @@ export function MyCustomers() {
     }
   }
 
+  const openReminder = (row: AffiliateCustomer) => {
+    setReminderTarget(row)
+    setReminderEnabled(row.low_balance_reminder_threshold > 0)
+    setReminderThreshold(
+      row.low_balance_reminder_threshold > 0
+        ? (row.low_balance_reminder_threshold / QUOTA_PER_UNIT).toFixed(2)
+        : '10'
+    )
+    setReminderError('')
+    setReminderOpen(true)
+  }
+
+  const saveReminder = async () => {
+    if (!reminderTarget) return
+    const threshold = Number(reminderThreshold)
+    if (
+      reminderEnabled &&
+      (!Number.isFinite(threshold) || threshold <= 0)
+    ) {
+      setReminderError(t('请输入大于 0 的提醒金额'))
+      return
+    }
+    setReminderSaving(true)
+    setReminderError('')
+    try {
+      await setAffiliateCustomerLowBalanceReminder(
+        reminderTarget.user_id,
+        reminderEnabled,
+        reminderEnabled ? threshold : 0
+      )
+      setReminderOpen(false)
+      await load(page, month)
+    } catch (e: any) {
+      setReminderError(e?.message || String(e))
+    } finally {
+      setReminderSaving(false)
+    }
+  }
+
   return (
     <Main>
       <div className='space-y-4'>
@@ -160,7 +208,7 @@ export function MyCustomers() {
           <h2 className='text-xl font-semibold'>{t('我的客户')}</h2>
           <p className='text-muted-foreground mt-1 text-sm'>
             {t(
-              '通过你的邀请码注册的用户。展示余额与所选月份的分模型消费，只读。'
+              '通过你的邀请码注册的用户。展示余额与所选月份的分模型消费，可设置余额不足邮件提醒。'
             )}
           </p>
         </div>
@@ -257,13 +305,16 @@ export function MyCustomers() {
           <>
             {/* 宽屏表格 */}
             <div className='hidden overflow-x-auto rounded-lg border md:block'>
-              <table className='w-full min-w-[900px] text-sm'>
+              <table className='w-full min-w-[1000px] text-sm'>
                 <thead className='bg-muted/50'>
                   <tr className='text-left'>
                     <th className='px-3 py-2 whitespace-nowrap'>
                       {t('客户')}
                     </th>
                     <th className='px-3 py-2 whitespace-nowrap'>{t('余额')}</th>
+                    <th className='px-3 py-2 whitespace-nowrap'>
+                      {t('余额提醒')}
+                    </th>
                     <th className='px-3 py-2 whitespace-nowrap'>
                       {t('本月请求')}
                     </th>
@@ -286,7 +337,7 @@ export function MyCustomers() {
                 <tbody>
                   {loading && (
                     <tr>
-                      <td className='px-3 py-6 text-center' colSpan={9}>
+                      <td className='px-3 py-6 text-center' colSpan={10}>
                         {t('加载中...')}
                       </td>
                     </tr>
@@ -304,6 +355,16 @@ export function MyCustomers() {
                         </td>
                         <td className='px-3 py-2 whitespace-nowrap'>
                           {money(c.quota)}
+                        </td>
+                        <td className='px-3 py-2 whitespace-nowrap'>
+                          <button
+                            className='hover:bg-muted rounded-md border px-2 py-1 text-xs'
+                            onClick={() => openReminder(c)}
+                          >
+                            {c.low_balance_reminder_threshold > 0
+                              ? `${money(c.low_balance_reminder_threshold)} · ${t('修改')}`
+                              : t('设置')}
+                          </button>
                         </td>
                         <td className='px-3 py-2 whitespace-nowrap'>
                           {c.month_requests}
@@ -396,6 +457,12 @@ export function MyCustomers() {
                         </div>
                       </div>
                     </div>
+                    <div className='mt-1 text-xs'>
+                      {t('余额提醒')}：
+                      {c.low_balance_reminder_threshold > 0
+                        ? money(c.low_balance_reminder_threshold)
+                        : t('未设置')}
+                    </div>
                     <div className='text-muted-foreground mt-2 text-xs'>
                       {t('最近活跃')}：{timeText(c.last_active_at)} ·{' '}
                       {t('注册')}：{timeText(c.created_at)}
@@ -415,6 +482,14 @@ export function MyCustomers() {
                         onClick={() => void openUsage(c)}
                       >
                         {t('模型消费')}
+                      </button>
+                      <button
+                        className='hover:bg-muted rounded-md border px-2 py-1 text-xs'
+                        onClick={() => openReminder(c)}
+                      >
+                        {c.low_balance_reminder_threshold > 0
+                          ? t('修改余额提醒')
+                          : t('设置余额提醒')}
                       </button>
                       {c.discount_count > 0 && (
                         <button
@@ -621,6 +696,91 @@ export function MyCustomers() {
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {reminderOpen && reminderTarget && (
+        <div className='fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4'>
+          <div className='bg-background w-full max-w-md rounded-lg border p-4 shadow-xl'>
+            <div className='mb-3 flex items-center justify-between'>
+              <div>
+                <div className='text-lg font-semibold'>
+                  {reminderTarget.display_name || reminderTarget.username} ·
+                  {t('余额提醒')}
+                </div>
+                <div className='text-muted-foreground text-xs'>
+                  {t(
+                    '余额低于阈值时给该客户发邮件，同一客户每天最多提醒一次'
+                  )}
+                </div>
+              </div>
+              <button
+                className='hover:bg-muted rounded-md border px-2 py-1 text-sm'
+                onClick={() => setReminderOpen(false)}
+              >
+                {t('关闭')}
+              </button>
+            </div>
+
+            <div className='space-y-3'>
+              <label className='flex items-center gap-2 text-sm'>
+                <input
+                  type='checkbox'
+                  className='size-4'
+                  checked={reminderEnabled}
+                  onChange={(e) => setReminderEnabled(e.target.checked)}
+                />
+                {t('启用余额不足邮件提醒')}
+              </label>
+              <label className='block text-sm'>
+                <span className='mb-1 block'>{t('余额低于（元）')}</span>
+                <input
+                  type='number'
+                  min='0.01'
+                  step='0.01'
+                  className='bg-background w-full rounded-md border px-3 py-2 text-sm disabled:opacity-50'
+                  value={reminderThreshold}
+                  disabled={!reminderEnabled || reminderSaving}
+                  onChange={(e) => setReminderThreshold(e.target.value)}
+                />
+              </label>
+              <div className='text-muted-foreground text-xs'>
+                {t('当前余额')}：{money(reminderTarget.quota)}
+                {reminderTarget.low_balance_reminder_last_sent_at > 0 && (
+                  <>
+                    {' · '}
+                    {t('上次提醒')}：
+                    {timeText(reminderTarget.low_balance_reminder_last_sent_at)}
+                  </>
+                )}
+              </div>
+              <div className='text-muted-foreground text-xs'>
+                {t(
+                  '邮件发送到客户设置的通知邮箱；未设置时发送到注册邮箱。'
+                )}
+              </div>
+              {reminderError && (
+                <div className='text-sm text-red-600'>{reminderError}</div>
+              )}
+            </div>
+
+            <div className='mt-4 flex justify-end gap-2'>
+              <button
+                className='hover:bg-muted rounded-md border px-3 py-1.5 text-sm'
+                onClick={() => setReminderOpen(false)}
+                disabled={reminderSaving}
+              >
+                {t('取消')}
+              </button>
+              <button
+                className='rounded-md bg-blue-600 px-3 py-1.5 text-sm text-white disabled:opacity-50'
+                onClick={() => void saveReminder()}
+                disabled={reminderSaving}
+              >
+                {reminderSaving ? t('保存中...') : t('保存')}
+              </button>
+            </div>
           </div>
         </div>
       )}
