@@ -11,6 +11,9 @@ export type AffiliateCustomer = {
   created_at: number
   month_requests: number
   month_quota: number
+  // 本月毛利与推荐人提成；提成 = 毛利 × 25% × (1 - 6.9%)。
+  month_gross_quota: number
+  month_commission_quota: number
   last_active_at: number
   discount_count: number
   min_discount_ratio: number
@@ -40,6 +43,10 @@ export type AffiliateSummary = {
   active_customers: number
   month_requests: number
   month_quota: number
+  month_gross_quota: number
+  month_commission_quota: number
+  commission_rate: number
+  commission_tax_rate: number
 }
 
 export async function getAffiliateCustomers(
@@ -82,6 +89,10 @@ export async function getAffiliateSummary(
     active_customers: 0,
     month_requests: 0,
     month_quota: 0,
+    month_gross_quota: 0,
+    month_commission_quota: 0,
+    commission_rate: 0.25,
+    commission_tax_rate: 0.069,
   }) as AffiliateSummary
 }
 

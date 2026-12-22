@@ -19,7 +19,11 @@ type AffiliateCustomer struct {
 	CreatedAt     int64  `json:"created_at"`
 	MonthRequests int64  `json:"month_requests"`
 	MonthQuota    int64  `json:"month_quota"`
-	LastActiveAt  int64  `json:"last_active_at"`
+	// 本月毛利与推荐人提成：提成 = 毛利 × 25% × (1 - 6.9%)。
+	// 只统计已配置进价的模型；未配置进价的模型不计入毛利，也不计提成。
+	MonthGrossQuota      int64 `json:"month_gross_quota"`
+	MonthCommissionQuota int64 `json:"month_commission_quota"`
+	LastActiveAt         int64 `json:"last_active_at"`
 
 	// 折扣概况：该客户启用中的折扣条数与最低倍率（0 表示没有任何折扣）。
 	DiscountCount    int64   `json:"discount_count"`
@@ -43,6 +47,52 @@ type customerDiscountAggRow struct {
 	UserId int
 	Count  int64
 	Min    float64
+}
+
+// 推荐人提成口径：毛利 × 25% × (1 - 6.9%)。
+// 25% 是提成比例，6.9% 是税费成本；改比例时前后端提示会跟着变。
+const (
+	AffiliateCommissionRate    = 0.25
+	AffiliateCommissionTaxRate = 0.069
+)
+
+func AffiliateCommissionQuota(grossQuota int64) int64 {
+	if grossQuota <= 0 {
+		return 0
+	}
+	return int64(math.Round(float64(grossQuota) * AffiliateCommissionRate * (1 - AffiliateCommissionTaxRate)))
+}
+
+// affiliateGrossByUser 汇总指定月份、指定客户各自的毛利。
+// 已跑批的月份读 channel_margin_monthly；当月或还没跑批的月份现场扫消费日志，
+// 保证「我的客户」当月提成不会因为月底才跑批而一直是 0。
+func affiliateGrossByUser(month string, userIds []int) (map[int]int64, error) {
+	start, end, err := MonthRange(month)
+	if err != nil {
+		return nil, err
+	}
+	var report *GrossMarginReport
+	meta, _ := model.GetChannelMarginMonthlyMeta(month)
+	if meta != nil && meta.Status == model.ChannelMarginMonthlyStatusSucceeded {
+		report, err = GetMonthlyMarginReport(month, GrossMarginDimensionUser, 0, userIds, nil)
+	} else {
+		report, err = GetGrossMarginReportWithFilter(GrossMarginFilter{
+			Start:     start,
+			End:       end,
+			UserIds:   userIds,
+			Dimension: GrossMarginDimensionUser,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	grossByUser := make(map[int]int64, len(userIds))
+	for _, row := range report.Items {
+		if row.UserId > 0 && row.GrossQuota > 0 {
+			grossByUser[row.UserId] += row.GrossQuota
+		}
+	}
+	return grossByUser, nil
 }
 
 type customerAggRow struct {
@@ -135,6 +185,15 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 			customers[i].LastActiveAt = a.LastActive
 		}
 	}
+	grossByUser, err := affiliateGrossByUser(month, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range customers {
+		gross := grossByUser[customers[i].UserId]
+		customers[i].MonthGrossQuota = gross
+		customers[i].MonthCommissionQuota = AffiliateCommissionQuota(gross)
+	}
 	return customers, total, nil
 }
 
@@ -178,10 +237,14 @@ func GetAffiliateCustomerUsage(inviterId, customerId int, month string) ([]Affil
 
 // AffiliateSummary 是「我的客户」页头的全量汇总：推荐人名下所有客户（不限当前页）。
 type AffiliateSummary struct {
-	TotalCustomers  int64 `json:"total_customers"`
-	ActiveCustomers int64 `json:"active_customers"`
-	MonthRequests   int64 `json:"month_requests"`
-	MonthQuota      int64 `json:"month_quota"`
+	TotalCustomers       int64   `json:"total_customers"`
+	ActiveCustomers      int64   `json:"active_customers"`
+	MonthRequests        int64   `json:"month_requests"`
+	MonthQuota           int64   `json:"month_quota"`
+	MonthGrossQuota      int64   `json:"month_gross_quota"`
+	MonthCommissionQuota int64   `json:"month_commission_quota"`
+	CommissionRate       float64 `json:"commission_rate"`
+	CommissionTaxRate    float64 `json:"commission_tax_rate"`
 }
 
 // GetAffiliateSummary 汇总 inviterId 名下全部客户的当月请求与消费，供页面头部展示，
@@ -198,7 +261,10 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 		return nil, err
 	}
 
-	summary := &AffiliateSummary{}
+	summary := &AffiliateSummary{
+		CommissionRate:    AffiliateCommissionRate,
+		CommissionTaxRate: AffiliateCommissionTaxRate,
+	}
 	if err := model.DB.Model(&model.User{}).
 		Where("inviter_id = ?", inviterId).
 		Count(&summary.TotalCustomers).Error; err != nil {
@@ -235,6 +301,18 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 	summary.ActiveCustomers = row.Active
 	summary.MonthRequests = row.Requests
 	summary.MonthQuota = row.Quota
+	grossByUser, err := affiliateGrossByUser(month, ids)
+	if err != nil {
+		return nil, err
+	}
+	var totalGross int64
+	for _, gross := range grossByUser {
+		if gross > 0 {
+			totalGross += gross
+		}
+	}
+	summary.MonthGrossQuota = totalGross
+	summary.MonthCommissionQuota = AffiliateCommissionQuota(totalGross)
 	return summary, nil
 }
 

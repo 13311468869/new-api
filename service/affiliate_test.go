@@ -28,9 +28,10 @@ func setupAffiliateDB(t *testing.T) *gorm.DB {
 		model.DB = previous
 		model.LOG_DB = previousLog
 	})
-	if err := db.AutoMigrate(&model.User{}, &model.Log{}, &model.UserModelDiscount{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Log{}, &model.UserModelDiscount{}, &model.ChannelMarginMonthly{}, &model.ChannelMarginMonthlyMeta{}, &model.ChannelModelCost{}); err != nil {
 		t.Fatalf("迁移失败: %v", err)
 	}
+	InvalidateGrossMarginCache()
 	// 折扣明细查询会 LEFT JOIN channels，测试库补一张最小表。
 	if err := db.Exec("CREATE TABLE IF NOT EXISTS channels (id integer primary key, name text, status integer)").Error; err != nil {
 		t.Fatalf("建 channels 表失败: %v", err)
@@ -379,5 +380,51 @@ func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
 	}
 	if sent != 1 {
 		t.Fatalf("同一天不应重复发送，得到 %d", sent)
+	}
+}
+
+func TestAffiliateCommissionUsesMonthlyGross(t *testing.T) {
+	db := setupAffiliateDB(t)
+	if err := db.Create(&model.User{Id: 1, Username: "boss", AffCode: "B001", Quota: 100}).Error; err != nil {
+		t.Fatalf("写入推荐人失败: %v", err)
+	}
+	if err := db.Create(&model.User{Id: 10, Username: "custA", AffCode: "C010", InviterId: 1, Quota: 5000, Status: 1, CreatedAt: 100}).Error; err != nil {
+		t.Fatalf("写入客户失败: %v", err)
+	}
+	if err := db.Create(&model.ChannelModelCost{ChannelId: 7, ModelName: "m-a", CostMode: model.ChannelCostModeRatio, CostRatio: 0.5}).Error; err != nil {
+		t.Fatalf("写入进价失败: %v", err)
+	}
+	start, _, err := MonthRange("2026-12")
+	if err != nil {
+		t.Fatalf("月份区间失败: %v", err)
+	}
+	if err := db.Create(&model.Log{
+		UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", ChannelId: 7,
+		Quota: 1000, CreatedAt: start + 3600,
+	}).Error; err != nil {
+		t.Fatalf("写入消费日志失败: %v", err)
+	}
+
+	customers, _, err := GetAffiliateCustomers(1, "2026-12", 1, 20)
+	if err != nil {
+		t.Fatalf("查询客户失败: %v", err)
+	}
+	if len(customers) != 1 {
+		t.Fatalf("期望 1 个客户，得到 %d", len(customers))
+	}
+	// 实收 1000，按 0.5 进价算成本 500，毛利 500；提成 500×25%×(1-6.9%)=116.375，四舍五入 116。
+	if customers[0].MonthGrossQuota != 500 {
+		t.Fatalf("毛利期望 500，实际 %d", customers[0].MonthGrossQuota)
+	}
+	if customers[0].MonthCommissionQuota != 116 {
+		t.Fatalf("提成期望 116，实际 %d", customers[0].MonthCommissionQuota)
+	}
+
+	summary, err := GetAffiliateSummary(1, "2026-12")
+	if err != nil {
+		t.Fatalf("查询汇总失败: %v", err)
+	}
+	if summary.MonthGrossQuota != 500 || summary.MonthCommissionQuota != 116 {
+		t.Fatalf("汇总毛利/提成期望 500/116，实际 %d/%d", summary.MonthGrossQuota, summary.MonthCommissionQuota)
 	}
 }
