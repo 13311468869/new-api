@@ -784,7 +784,7 @@ export function MyCustomers() {
                   </div>
                   <div className='text-muted-foreground text-xs'>
                     {t(
-                      '余额低于阈值时给该客户发邮件，同一客户每天最多提醒一次'
+                      '余额低于阈值时给该客户及其推荐人发邮件，同一客户每天最多提醒一次'
                     )}
                   </div>
                 </div>
@@ -831,7 +831,7 @@ export function MyCustomers() {
                   )}
                 </div>
                 <div className='text-muted-foreground text-xs'>
-                  {t('邮件发送到客户设置的通知邮箱；未设置时发送到注册邮箱。')}
+                  {t('客户邮件发送到客户设置的通知邮箱；推荐人邮件发送到推荐人设置的通知邮箱；未设置时发送到注册邮箱。')}
                 </div>
                 {reminderError && (
                   <div className='text-sm text-red-600'>{reminderError}</div>

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"gorm.io/gorm"
 )
 
 const (
@@ -28,7 +30,7 @@ var (
 	lowBalanceReminderSendEmail = common.SendEmail
 )
 
-// StartLowBalanceReminderTask 每天检查一次被推荐人的余额：低于各自阈值时给被推荐人发一封提醒邮件。
+// StartLowBalanceReminderTask 每天检查一次被推荐人的余额：低于各自阈值时给被推荐人及其推荐人发提醒邮件。
 // 同一用户同一天最多成功发送一次；任务只在 master 节点运行，避免多实例重复发送。
 func StartLowBalanceReminderTask() {
 	lowBalanceReminderOnce.Do(func() {
@@ -66,7 +68,7 @@ func runLowBalanceReminderOnce() {
 	for {
 		var users []model.User
 		err := model.DB.
-			Select("id", "username", "display_name", "email", "quota", "setting", "low_balance_reminder_threshold", "low_balance_reminder_last_sent_at").
+			Select("id", "username", "display_name", "email", "quota", "setting", "inviter_id", "low_balance_reminder_threshold", "low_balance_reminder_last_sent_at").
 			Where("status = ?", common.UserStatusEnabled).
 			Where("low_balance_reminder_threshold > 0").
 			Where("quota < low_balance_reminder_threshold").
@@ -102,20 +104,20 @@ func runLowBalanceReminderOnce() {
 	}
 }
 
-func sendLowBalanceReminderEmail(user *model.User, todayStart time.Time, now time.Time) error {
-	if user.LowBalanceReminderThreshold <= 0 {
-		return nil
-	}
-	if user.LowBalanceReminderLastSentAt >= todayStart.Unix() {
-		return nil
-	}
-
+func lowBalanceReminderReceiver(user *model.User) string {
 	setting := user.GetSetting()
 	receiver := strings.TrimSpace(setting.NotificationEmail)
 	if receiver == "" {
 		receiver = strings.TrimSpace(user.Email)
 	}
-	if receiver == "" {
+	return receiver
+}
+
+func sendLowBalanceReminderEmail(user *model.User, todayStart time.Time, now time.Time) error {
+	if user.LowBalanceReminderThreshold <= 0 {
+		return nil
+	}
+	if user.LowBalanceReminderLastSentAt >= todayStart.Unix() {
 		return nil
 	}
 
@@ -129,8 +131,17 @@ func sendLowBalanceReminderEmail(user *model.User, todayStart time.Time, now tim
 	if displayName == "" {
 		displayName = user.Username
 	}
-	topupURL := strings.TrimRight(system_setting.ServerAddress, "/") + "/wallet"
-	content := fmt.Sprintf(`<div style="max-width:560px;margin:0 auto;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#1f2937;">
+	serverAddress := strings.TrimRight(system_setting.ServerAddress, "/")
+
+	attempted := 0
+	succeeded := 0
+	var lastErr error
+
+	receiver := lowBalanceReminderReceiver(user)
+	if receiver != "" {
+		attempted++
+		topupURL := serverAddress + "/wallet"
+		content := fmt.Sprintf(`<div style="max-width:560px;margin:0 auto;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#1f2937;">
   <h2 style="margin:0 0 16px;font-size:20px;color:#111827;">余额不足提醒</h2>
   <p style="margin:0 0 12px;line-height:1.7;">%s，您好：</p>
   <p style="margin:0 0 12px;line-height:1.7;">您的账户余额为 <strong style="color:#dc2626;">¥%.2f</strong>，已低于设定的提醒阈值 <strong>¥%.2f</strong>。</p>
@@ -139,12 +150,62 @@ func sendLowBalanceReminderEmail(user *model.User, todayStart time.Time, now tim
   <p style="margin:0;color:#6b7280;font-size:12px;line-height:1.6;">本邮件由 %s 自动发送，同一账户每天最多提醒一次。</p>
 </div>`, html.EscapeString(displayName), balanceYuan, thresholdYuan, html.EscapeString(topupURL), html.EscapeString(common.SystemName))
 
-	subject := fmt.Sprintf("%s 余额不足提醒", common.SystemName)
-	if err := lowBalanceReminderSendEmail(subject, receiver, content); err != nil {
-		return err
+		subject := fmt.Sprintf("%s 余额不足提醒", common.SystemName)
+		if err := lowBalanceReminderSendEmail(subject, receiver, content); err != nil {
+			lastErr = err
+		} else {
+			succeeded++
+		}
 	}
 
-	// 只在成功发送后写入时间戳；并发/重复运行时用条件更新兜底，保证同一天只成功提醒一次。
+	// 推荐人邮件：告知其推荐的客户余额不足，避免客户停服后才发现。
+	if user.InviterId > 0 && user.InviterId != user.Id {
+		var inviter model.User
+		err := model.DB.
+			Select("id", "username", "display_name", "email", "setting", "status").
+			First(&inviter, user.InviterId).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			common.SysLog(common.LogText("low balance reminder inviter %d not found for user %d", user.InviterId, user.Id))
+		} else if err != nil {
+			lastErr = err
+			common.SysError(common.LogText("low balance reminder load inviter %d failed: %s", user.InviterId, err.Error()))
+		} else if inviter.Status == common.UserStatusEnabled {
+			inviterReceiver := lowBalanceReminderReceiver(&inviter)
+			if inviterReceiver != "" && inviterReceiver != receiver {
+				attempted++
+				customerURL := serverAddress + "/my-customers"
+				customerName := displayName
+				if user.Username != "" && user.Username != displayName {
+					customerName = fmt.Sprintf("%s（@%s）", displayName, user.Username)
+				}
+				content := fmt.Sprintf(`<div style="max-width:560px;margin:0 auto;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;color:#1f2937;">
+  <h2 style="margin:0 0 16px;font-size:20px;color:#111827;">推荐客户余额不足提醒</h2>
+  <p style="margin:0 0 12px;line-height:1.7;">您好：</p>
+  <p style="margin:0 0 12px;line-height:1.7;">您推荐的客户 <strong>%s</strong> 当前余额为 <strong style="color:#dc2626;">¥%.2f</strong>，已低于设定的提醒阈值 <strong>¥%.2f</strong>。</p>
+  <p style="margin:0 0 12px;line-height:1.7;">客户余额不足可能影响其后续 API 调用，建议及时联系客户充值。</p>
+  <p style="margin:24px 0;"><a href="%s" style="display:inline-block;padding:10px 18px;border-radius:6px;background:#2563eb;color:#ffffff;text-decoration:none;">查看我的客户</a></p>
+  <p style="margin:0;color:#6b7280;font-size:12px;line-height:1.6;">本邮件由 %s 自动发送，同一客户每天最多提醒一次。</p>
+</div>`, html.EscapeString(customerName), balanceYuan, thresholdYuan, html.EscapeString(customerURL), html.EscapeString(common.SystemName))
+				subject := fmt.Sprintf("%s 推荐客户余额不足提醒", common.SystemName)
+				if err := lowBalanceReminderSendEmail(subject, inviterReceiver, content); err != nil {
+					lastErr = err
+					common.SysError(common.LogText("low balance reminder to inviter %d for user %d failed: %s", inviter.Id, user.Id, err.Error()))
+				} else {
+					succeeded++
+				}
+			}
+		}
+	}
+
+	// 至少成功发送一封才写时间戳，避免 SMTP 故障时当天不再重试；
+	// 只要有一封成功也写，避免另一封失败导致同一收件人当天收到重复提醒。
+	if attempted == 0 {
+		return nil
+	}
+	if succeeded == 0 {
+		return lastErr
+	}
+
 	result := model.DB.Model(&model.User{}).
 		Where("id = ? AND low_balance_reminder_last_sent_at < ?", user.Id, todayStart.Unix()).
 		Update("low_balance_reminder_last_sent_at", now.Unix())

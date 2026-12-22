@@ -334,10 +334,14 @@ func TestSetAffiliateCustomerLowBalanceReminder(t *testing.T) {
 
 func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
 	db := setupAffiliateDB(t)
+	if err := db.Create(&model.User{Id: 1, Username: "boss", Email: "boss@example.com", AffCode: "B001", Status: 1}).Error; err != nil {
+		t.Fatalf("写入推荐人失败: %v", err)
+	}
 	customer := model.User{
 		Id:                          20,
 		Username:                    "cust",
 		Email:                       "cust@example.com",
+		AffCode:                     "C020",
 		InviterId:                   1,
 		Quota:                       100,
 		Status:                      1,
@@ -348,12 +352,11 @@ func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
 	}
 
 	sent := 0
+	receivers := make(map[string]int)
 	previousSend := lowBalanceReminderSendEmail
 	lowBalanceReminderSendEmail = func(subject, receiver, content string) error {
 		sent++
-		if receiver != "cust@example.com" {
-			t.Fatalf("收件人错误: %s", receiver)
-		}
+		receivers[receiver]++
 		return nil
 	}
 	t.Cleanup(func() { lowBalanceReminderSendEmail = previousSend })
@@ -363,8 +366,11 @@ func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
 	if err := sendLowBalanceReminderEmail(&customer, todayStart, now); err != nil {
 		t.Fatalf("发送提醒失败: %v", err)
 	}
-	if sent != 1 {
-		t.Fatalf("首次应发送 1 封，得到 %d", sent)
+	if sent != 2 {
+		t.Fatalf("首次应给客户和推荐人各发 1 封，得到 %d", sent)
+	}
+	if receivers["cust@example.com"] != 1 || receivers["boss@example.com"] != 1 {
+		t.Fatalf("收件人不正确: %+v", receivers)
 	}
 	var updated model.User
 	if err := db.First(&updated, customer.Id).Error; err != nil {
@@ -378,7 +384,7 @@ func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
 	if err := sendLowBalanceReminderEmail(&customer, todayStart, now); err != nil {
 		t.Fatalf("重复发送失败: %v", err)
 	}
-	if sent != 1 {
+	if sent != 2 {
 		t.Fatalf("同一天不应重复发送，得到 %d", sent)
 	}
 }
