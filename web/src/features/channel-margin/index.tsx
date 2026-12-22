@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Main } from '@/components/layout'
@@ -137,6 +137,9 @@ function downloadCsv(
 type UserOption = { id: number; username: string }
 
 let userOptionsCache: UserOption[] | null = null
+let userOptionsCachedAt = 0
+// 用户列表变化不频繁，缓存 30 秒；过期后重新拉取，避免上次空结果一直卡住。
+const USER_OPTIONS_CACHE_TTL = 30_000
 
 function UserMultiPicker({
   label,
@@ -161,15 +164,43 @@ function UserMultiPicker({
   const [users, setUsers] = useState<UserOption[]>(userOptionsCache ?? [])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const rootRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  // 点击面板外或按 Esc 关闭，行为与页面其它下拉一致。
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => document.removeEventListener('mousedown', onPointerDown)
+  }, [open])
 
   useEffect(() => {
-    if (!open || userOptionsCache) return
+    if (!open) return
+    setKeyword('')
+    setError('')
+    if (
+      userOptionsCache &&
+      userOptionsCache.length > 0 &&
+      Date.now() - userOptionsCachedAt < USER_OPTIONS_CACHE_TTL
+    ) {
+      setUsers(userOptionsCache)
+      setLoading(false)
+      return
+    }
     let cancelled = false
     setLoading(true)
-    setError('')
     listAllUsers()
       .then((list) => {
-        userOptionsCache = list
+        // 只缓存非空结果，避免一次异常空响应把面板永久卡成空列表。
+        if (list.length > 0) {
+          userOptionsCache = list
+          userOptionsCachedAt = Date.now()
+        }
         if (!cancelled) setUsers(list)
       })
       .catch((e) => {
@@ -181,6 +212,12 @@ function UserMultiPicker({
     return () => {
       cancelled = true
     }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0)
+    return () => window.clearTimeout(timer)
   }, [open])
 
   function toggle(user: UserOption) {
@@ -212,16 +249,29 @@ function UserMultiPicker({
   const options = [...matched, ...extras]
 
   function commitTyped() {
-    if (options.length > 0) return
-    const asNumber = Number(keyword.trim())
+    const raw = keyword.trim()
+    if (!raw) return
+    const exact = users.find(
+      (user) =>
+        String(user.id) === raw ||
+        user.username.toLowerCase() === raw.toLowerCase()
+    )
+    if (exact) {
+      toggle(exact)
+      setKeyword('')
+      return
+    }
+    const asNumber = Number(raw)
     if (!Number.isInteger(asNumber) || asNumber <= 0) return
-    toggle({ id: asNumber, username: '' })
+    toggle({ id: asNumber, username: names[asNumber] ?? '' })
     setKeyword('')
   }
 
   return (
-    <div className='relative'>
+    <div ref={rootRef} className='relative'>
       <button
+        type='button'
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className={`rounded-md border px-3 py-1.5 text-sm ${
           ids.length > 0
@@ -234,12 +284,36 @@ function UserMultiPicker({
         {label} ({ids.length})
       </button>
       {open && (
-        <div className='bg-card absolute left-0 z-20 mt-1 w-80 rounded-lg border p-3 shadow-lg'>
+        <div className='bg-card absolute top-full left-0 z-30 mt-1 w-80 rounded-lg border p-3 shadow-lg'>
+          {ids.length > 0 && (
+            <div className='mb-2 flex flex-wrap gap-1'>
+              {ids.map((id) => (
+                <span
+                  key={id}
+                  className='bg-muted inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-xs'
+                >
+                  <span className='max-w-44 truncate'>
+                    {names[id] || `#${id}`}
+                  </span>
+                  <button
+                    type='button'
+                    onClick={() => toggle({ id, username: names[id] ?? '' })}
+                    className='text-muted-foreground hover:text-foreground shrink-0'
+                    aria-label={t('移除')}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <input
+            ref={inputRef}
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') commitTyped()
+              if (e.key === 'Escape') setOpen(false)
             }}
             placeholder={t('搜索用户 ID 或用户名')}
             className='bg-background mb-2 w-full rounded-md border px-2 py-1.5 text-sm'
@@ -260,6 +334,7 @@ function UserMultiPicker({
                 const disabled = disabledIds.includes(user.id)
                 return (
                   <button
+                    type='button'
                     key={user.id}
                     onClick={() => toggle(user)}
                     disabled={disabled}
@@ -267,7 +342,13 @@ function UserMultiPicker({
                       disabled ? 'cursor-not-allowed opacity-40' : ''
                     }`}
                   >
-                    <span className='inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border'>
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
+                        checked
+                          ? 'border-primary bg-primary text-primary-foreground'
+                          : ''
+                      }`}
+                    >
                       {checked ? '✓' : ''}
                     </span>
                     <span className='min-w-0 flex-1 truncate'>
@@ -284,6 +365,7 @@ function UserMultiPicker({
           <div className='mt-2 flex items-center justify-between gap-2'>
             <p className='text-muted-foreground text-[11px]'>{hint}</p>
             <button
+              type='button'
               onClick={() => onChange([], {})}
               disabled={ids.length === 0}
               className='hover:bg-muted shrink-0 rounded-md border px-2 py-1 text-xs disabled:opacity-40'
