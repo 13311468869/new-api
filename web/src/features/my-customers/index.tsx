@@ -213,7 +213,7 @@ export function MyCustomers() {
   const commissionRate = summary?.commission_rate ?? 0.25
   const commissionTaxRate = summary?.commission_tax_rate ?? 0.069
   const commissionHint = t(
-    '提成 = 被推荐用户毛利 × {{rate}}% × (1 - {{tax}}%)；其中 {{rate}}% 为提成比例，{{tax}}% 为税费成本。仅统计已配置进价的模型，未配置进价的模型不计入毛利，也不计提成。',
+    '提成 = 被推荐用户毛利 × {{rate}}% × (1 - {{tax}}%)；其中 {{rate}}% 为提成比例，{{tax}}% 为税费成本。',
     {
       rate: percentText(commissionRate),
       tax: percentText(commissionTaxRate),
