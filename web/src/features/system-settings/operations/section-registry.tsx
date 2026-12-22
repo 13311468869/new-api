@@ -48,6 +48,8 @@ const OPERATIONS_SECTIONS = [
         defaultValues={{
           'perf_metrics_setting.enabled':
             settings['perf_metrics_setting.enabled'] ?? true,
+          'perf_metrics_setting.show_in_model_square':
+            settings['perf_metrics_setting.show_in_model_square'] ?? true,
           'perf_metrics_setting.flush_interval':
             settings['perf_metrics_setting.flush_interval'] ?? 5,
           'perf_metrics_setting.bucket_time':

@@ -64,6 +64,8 @@ export const ModelCardGrid = memo(function ModelCardGrid(
     retry: false,
   })
 
+  const showPerf = perfQuery.data?.visible !== false
+
   const perfMap = useMemo(() => {
     const map = new Map<string, ModelPerfBadgeData>()
     for (const model of perfQuery.data?.data?.models ?? []) {
@@ -104,6 +106,7 @@ export const ModelCardGrid = memo(function ModelCardGrid(
             showRechargePrice={props.showRechargePrice}
             selectedGroup={props.selectedGroup}
             perf={perfMap.get(model.model_name || '')}
+            showPerf={showPerf}
             onClick={props.onModelClick}
           />
         ))}

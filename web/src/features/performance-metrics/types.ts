@@ -67,6 +67,7 @@ export type PerfModelSummary = {
 export type PerfSummaryAllData = {
   success: boolean
   message?: string
+  visible?: boolean
   data: {
     summary?: PerformanceSummary | null
     window_start?: number

@@ -57,6 +57,7 @@ import { safeNumberFieldProps } from '../utils/numeric-field'
 const monitoringSchema = z.object({
   perf_metrics_setting: z.object({
     enabled: z.boolean(),
+    show_in_model_square: z.boolean(),
     flush_interval: z.coerce.number().min(1),
     bucket_time: z.enum(['minute', '5min', 'hour']),
     retention_days: z.coerce.number().min(0),
@@ -68,6 +69,7 @@ type MonitoringFormValues = z.output<typeof monitoringSchema>
 
 type FlatMonitoringDefaults = {
   'perf_metrics_setting.enabled': boolean
+  'perf_metrics_setting.show_in_model_square': boolean
   'perf_metrics_setting.flush_interval': number
   'perf_metrics_setting.bucket_time': 'minute' | '5min' | 'hour'
   'perf_metrics_setting.retention_days': number
@@ -82,6 +84,7 @@ const buildFormDefaults = (
 ): MonitoringFormInput => ({
   perf_metrics_setting: {
     enabled: defaults['perf_metrics_setting.enabled'],
+    show_in_model_square: defaults['perf_metrics_setting.show_in_model_square'],
     flush_interval: defaults['perf_metrics_setting.flush_interval'],
     bucket_time: defaults['perf_metrics_setting.bucket_time'],
     retention_days: defaults['perf_metrics_setting.retention_days'],
@@ -92,6 +95,8 @@ const normalizeDefaults = (
   defaults: MonitoringSettingsSectionProps['defaultValues']
 ): FlatMonitoringDefaults => ({
   'perf_metrics_setting.enabled': defaults['perf_metrics_setting.enabled'],
+  'perf_metrics_setting.show_in_model_square':
+    defaults['perf_metrics_setting.show_in_model_square'],
   'perf_metrics_setting.flush_interval':
     defaults['perf_metrics_setting.flush_interval'],
   'perf_metrics_setting.bucket_time':
@@ -104,6 +109,8 @@ const normalizeFormValues = (
   values: MonitoringFormValues
 ): FlatMonitoringDefaults => ({
   'perf_metrics_setting.enabled': values.perf_metrics_setting.enabled,
+  'perf_metrics_setting.show_in_model_square':
+    values.perf_metrics_setting.show_in_model_square,
   'perf_metrics_setting.flush_interval':
     values.perf_metrics_setting.flush_interval,
   'perf_metrics_setting.bucket_time': values.perf_metrics_setting.bucket_time,
@@ -196,6 +203,26 @@ export function MonitoringSettingsSection({
                     <Switch
                       checked={field.value}
                       onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='perf_metrics_setting.show_in_model_square'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>
+                      {t('Show model performance metrics in the model square')}
+                    </FormLabel>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                      disabled={!perfMetricsEnabled}
                     />
                   </FormControl>
                 </SettingsSwitchItem>
