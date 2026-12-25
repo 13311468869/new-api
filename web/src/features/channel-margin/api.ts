@@ -237,16 +237,40 @@ export async function recomputeGrossMarginMonth(month: string): Promise<void> {
   requireServerSuccess(res.data)
 }
 
-// 渠道列表只用来做下拉提示，失败不影响主流程。
+// 渠道列表只用来做下拉提示和渠道名回填，失败不影响主流程。
+// /api/channel/ 是分页接口（默认每页 10 条），必须逐页取全，否则后面的渠道会显示成「未命名渠道」。
 export async function getChannelOptions(): Promise<
   { id: number; name: string }[]
 > {
   try {
-    const res = await api.get('/api/channel/')
-    const data = res.data?.data
-    if (Array.isArray(data)) return data as { id: number; name: string }[]
-    const items = data?.items
-    if (Array.isArray(items)) return items as { id: number; name: string }[]
+    const byId = new Map<number, { id: number; name: string }>()
+    const pageSize = 100
+
+    for (let page = 1; page <= 20; page++) {
+      const res = await api.get('/api/channel/', {
+        params: { p: page, page_size: pageSize },
+      })
+      const data = res.data?.data
+      if (Array.isArray(data)) {
+        return data as { id: number; name: string }[]
+      }
+
+      const items = data?.items
+      if (!Array.isArray(items) || items.length === 0) break
+
+      for (const item of items) {
+        const channel = item as { id?: number; name?: string }
+        if (channel.id && channel.name) {
+          byId.set(channel.id, { id: channel.id, name: channel.name })
+        }
+      }
+
+      const total = Number(data?.total ?? 0)
+      if (total > 0 && byId.size >= total) break
+      if (items.length < pageSize) break
+    }
+
+    return Array.from(byId.values()).sort((a, b) => a.id - b.id)
   } catch {
     // ignore
   }
