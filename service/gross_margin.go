@@ -72,8 +72,9 @@ type GrossMarginRow struct {
 	PromptTokens     int64   `json:"prompt_tokens"`
 	CompletionTokens int64   `json:"completion_tokens"`
 	RevenueQuota     int64   `json:"revenue_quota"`
-	ListQuota        int64   `json:"list_quota"`     // 按日志记录的实际折扣还原出的官方原价
-	DiscountRatio    float64 `json:"discount_ratio"` // 实际生效折扣 = 实收 / 原价（含用户折扣与分组倍率）
+	ListQuota        int64   `json:"list_quota"`         // 按日志记录的实际折扣还原出的官方原价
+	DiscountRatio    float64 `json:"discount_ratio"`     // 实际生效折扣 = 实收 / 原价（含用户折扣与分组倍率）
+	BidDiscountRatio float64 `json:"bid_discount_ratio"` // 客户出价折扣：只取客户折扣，未配置按 1
 	CostQuota        int64   `json:"cost_quota"`
 	GrossQuota       int64   `json:"gross_quota"`
 	MarginRate       float64 `json:"margin_rate"`
@@ -161,6 +162,10 @@ type logCostAgg struct {
 	SegmentStart     string `json:"segment_start"`
 	SegmentEnd       string `json:"segment_end"`
 	PriceWindowStart string `json:"price_window_start"`
+	// 跑批内部用 unix 秒，避免格式化字符串再解析；读月度表时由时间段字符串补。
+	SegmentStartUnix     int64 `json:"-"`
+	SegmentEndUnix       int64 `json:"-"`
+	PriceWindowStartUnix int64 `json:"-"`
 }
 
 // listQuotaForAgg 把实收复原成官方原价。
@@ -213,24 +218,25 @@ func costForAgg(cfg *model.ChannelModelCost, agg logCostAgg) (int64, bool) {
 
 // marginAcc 是聚合过程中的累加器，最终转成 GrossMarginRow。
 type marginAcc struct {
-	ChannelId        int
-	ChannelName      string
-	UserId           int
-	Username         string
-	ModelName        string
-	SegmentStart     string
-	SegmentEnd       string
-	PriceWindowStart string
-	Requests         int64
-	PromptTokens     int64
-	CompletionTokens int64
-	RevenueQuota     int64
-	ListQuota        float64
-	CostQuota        int64
-	CostMode         string
-	CostRatio        float64
-	CostRemark       string
-	Missing          bool
+	ChannelId         int
+	ChannelName       string
+	UserId            int
+	Username          string
+	ModelName         string
+	SegmentStart      string
+	SegmentEnd        string
+	PriceWindowStart  string
+	Requests          int64
+	PromptTokens      int64
+	CompletionTokens  int64
+	RevenueQuota      int64
+	ListQuota         float64
+	BidDiscountWeight float64
+	CostQuota         int64
+	CostMode          string
+	CostRatio         float64
+	CostRemark        string
+	Missing           bool
 }
 
 func (a *marginAcc) toRow() GrossMarginRow {
@@ -256,6 +262,10 @@ func (a *marginAcc) toRow() GrossMarginRow {
 	}
 	if a.ListQuota > 0 {
 		row.DiscountRatio = float64(a.RevenueQuota) / a.ListQuota
+		row.BidDiscountRatio = a.BidDiscountWeight / a.ListQuota
+	} else {
+		// 没有原价数据时，出价折扣按「未配置客户折扣」处理。
+		row.BidDiscountRatio = 1
 	}
 	if row.HasCost {
 		row.GrossQuota = a.RevenueQuota - a.CostQuota
@@ -438,6 +448,205 @@ func GetGrossMarginReportWithFilter(filter GrossMarginFilter) (*GrossMarginRepor
 	return report, nil
 }
 
+// channelCostVersion 是一条进价从某个时间点起生效的版本。
+type channelCostVersion struct {
+	cfg       model.ChannelModelCost
+	effective int64
+	order     int64
+	always    bool
+}
+
+// channelCostVersionIndex 以「渠道 × 模型」为键保存时间线。
+// 同一渠道同一模型同一时间只命中一个版本；精确模型没到生效时间时，回退到该渠道的 * 通配。
+type channelCostVersionIndex struct {
+	byChannel map[int]map[string][]channelCostVersion
+}
+
+func newChannelCostVersionIndex(rows []model.ChannelModelCost, histories []model.ChannelModelCostHistory) *channelCostVersionIndex {
+	idx := &channelCostVersionIndex{byChannel: make(map[int]map[string][]channelCostVersion)}
+	current := make(map[string]model.ChannelModelCost, len(rows))
+	for _, row := range rows {
+		key := marginKey(row.ChannelId, row.ModelName)
+		current[key] = row
+		if idx.byChannel[row.ChannelId] == nil {
+			idx.byChannel[row.ChannelId] = make(map[string][]channelCostVersion)
+		}
+		if row.EffectiveTime <= 0 {
+			// 升级前的配置没有生效时间：按「一直生效」处理，并且不启用历史版本，
+			// 避免把旧报表成本突然改掉。
+			idx.byChannel[row.ChannelId][row.ModelName] = []channelCostVersion{{
+				cfg: row, effective: 0, order: int64(row.Id), always: true,
+			}}
+			continue
+		}
+		idx.byChannel[row.ChannelId][row.ModelName] = append(idx.byChannel[row.ChannelId][row.ModelName], channelCostVersion{
+			cfg: row, effective: row.EffectiveTime, order: int64(row.Id),
+		})
+	}
+
+	for _, history := range histories {
+		cur, ok := current[marginKey(history.ChannelId, history.ModelName)]
+		// 当前配置被删除时不回退历史，保持「删掉即不再计成本」的原行为。
+		// 当前配置仍是「一直生效」时也不启用历史，避免存量报表被改写。
+		if !ok || cur.EffectiveTime <= 0 {
+			continue
+		}
+		// 只接受早于当前配置的历史版本；等于或晚于当前生效时间的快照忽略，避免时间线倒挂。
+		if history.EffectiveTime >= cur.EffectiveTime {
+			continue
+		}
+		idx.byChannel[history.ChannelId][history.ModelName] = append(
+			idx.byChannel[history.ChannelId][history.ModelName],
+			channelCostVersion{
+				cfg: model.ChannelModelCost{
+					Id: int(history.Id), ChannelId: history.ChannelId, ModelName: history.ModelName,
+					CostMode: history.CostMode, CostRatio: history.CostRatio,
+					InputPrice: history.InputPrice, OutputPrice: history.OutputPrice,
+					Remark: history.Remark, EffectiveTime: history.EffectiveTime,
+				},
+				effective: history.EffectiveTime, order: history.Id,
+			},
+		)
+	}
+
+	for channelId := range idx.byChannel {
+		for modelName, versions := range idx.byChannel[channelId] {
+			sort.Slice(versions, func(i, j int) bool {
+				if versions[i].effective != versions[j].effective {
+					return versions[i].effective < versions[j].effective
+				}
+				return versions[i].order < versions[j].order
+			})
+			idx.byChannel[channelId][modelName] = versions
+		}
+	}
+	return idx
+}
+
+func (idx *channelCostVersionIndex) lookup(channelId int, modelName string, at int64) *model.ChannelModelCost {
+	if idx == nil {
+		return nil
+	}
+	versions := idx.byChannel[channelId][modelName]
+	if len(versions) == 0 {
+		return nil
+	}
+	if versions[0].always {
+		cfg := versions[0].cfg
+		return &cfg
+	}
+	var found *model.ChannelModelCost
+	for i := range versions {
+		if versions[i].effective > at {
+			break
+		}
+		cfg := versions[i].cfg
+		found = &cfg
+	}
+	return found
+}
+
+func (idx *channelCostVersionIndex) at(channelId int, modelName string, at int64) (*model.ChannelModelCost, bool) {
+	if cfg := idx.lookup(channelId, modelName, at); cfg != nil {
+		return cfg, true
+	}
+	if cfg := idx.lookup(channelId, model.ChannelCostWildcard, at); cfg != nil {
+		return cfg, true
+	}
+	return nil, false
+}
+
+func (idx *channelCostVersionIndex) collectBoundaries(start, end int64, dst map[int64]struct{}) {
+	if idx == nil || end <= start {
+		return
+	}
+	for _, models := range idx.byChannel {
+		for _, versions := range models {
+			for _, version := range versions {
+				if version.always || version.effective <= 0 {
+					continue
+				}
+				if version.effective > start && version.effective < end {
+					dst[version.effective] = struct{}{}
+				}
+			}
+		}
+	}
+}
+
+type costWindow struct {
+	Start int64
+	End   int64
+}
+
+func costWindows(start, end int64, idx *channelCostVersionIndex) []costWindow {
+	if end <= start {
+		return nil
+	}
+	boundaries := make(map[int64]struct{})
+	idx.collectBoundaries(start, end, boundaries)
+	points := make([]int64, 0, len(boundaries)+2)
+	points = append(points, start)
+	for ts := range boundaries {
+		points = append(points, ts)
+	}
+	points = append(points, end)
+	sort.Slice(points, func(i, j int) bool { return points[i] < points[j] })
+	// 去重后转成 [起, 止) 窗口；相邻同值点忽略。
+	unique := points[:0]
+	for _, ts := range points {
+		if len(unique) == 0 || unique[len(unique)-1] != ts {
+			unique = append(unique, ts)
+		}
+	}
+	points = unique
+	windows := make([]costWindow, 0, len(points)-1)
+	for i := 0; i+1 < len(points); i++ {
+		if points[i] < points[i+1] {
+			windows = append(windows, costWindow{Start: points[i], End: points[i+1]})
+		}
+	}
+	return windows
+}
+
+// segmentUnix 把月度表里的时间段值统一解析成 unix 秒；解析失败返回 0。
+func segmentUnix(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "0000-00-00") {
+		return 0
+	}
+	if sec, err := strconv.ParseInt(trimmed, 10, 64); err == nil {
+		if sec > 0 {
+			return sec
+		}
+		return 0
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02 15:04",
+	} {
+		if t, err := time.ParseInLocation(layout, trimmed, time.Local); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
+func costTimeForAgg(agg logCostAgg, fallback int64) int64 {
+	if agg.PriceWindowStartUnix > 0 {
+		return agg.PriceWindowStartUnix
+	}
+	if ts := segmentUnix(agg.PriceWindowStart); ts > 0 {
+		return ts
+	}
+	if ts := segmentUnix(agg.SegmentStart); ts > 0 {
+		return ts
+	}
+	return fallback
+}
+
 // buildGrossMarginReport 把「渠道 × 模型 × 用户 × 折扣 × 分组倍率」聚合桶
 // 还原成三个视图与汇总。实时查询和月度读表共用这一段，保证两种口径完全一致。
 func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossMarginReport {
@@ -490,28 +699,13 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 		return 1, false
 	}
 
-	// 进价配置表很小，一次全部读进来；避免每个聚合桶都回查一次数据库。
+	// 进价配置和历史版本一次全部读进来；避免每个聚合桶都回查一次数据库。
 	costRows, _ := model.GetChannelModelCosts(0)
-	costByChannel := make(map[int]map[string]*model.ChannelModelCost, len(costRows))
-	for i := range costRows {
-		row := &costRows[i]
-		if costByChannel[row.ChannelId] == nil {
-			costByChannel[row.ChannelId] = make(map[string]*model.ChannelModelCost)
-		}
-		costByChannel[row.ChannelId][row.ModelName] = row
-	}
-	costFor := func(channelId int, modelName string) (*model.ChannelModelCost, bool) {
-		m := costByChannel[channelId]
-		if m == nil {
-			return nil, false
-		}
-		if cfg, ok := m[modelName]; ok {
-			return cfg, true
-		}
-		if cfg, ok := m[model.ChannelCostWildcard]; ok {
-			return cfg, true
-		}
-		return nil, false
+	costHistories, _ := model.ListAllChannelModelCostHistories()
+	costVersions := newChannelCostVersionIndex(costRows, costHistories)
+	costFallbackAt := filter.End - 1
+	if costFallbackAt <= 0 {
+		costFallbackAt = time.Now().Unix()
 	}
 
 	detail := make(map[string]*marginAcc)
@@ -535,7 +729,7 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 			discount = 1
 		}
 		if discount == 1 {
-			if ratio, ok := configuredDiscount(agg.UserId, agg.ModelName); ok && ratio > 0 {
+			if ratio, ok := configuredDiscount(agg.UserId, agg.ModelName); ok {
 				discount = ratio
 			}
 		}
@@ -546,7 +740,8 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 		agg.DiscountRatio = discount
 		agg.GroupRatio = groupRatio
 
-		costCfg, hasCfg := costFor(agg.ChannelId, agg.ModelName)
+		// 用该行所属的进价窗口起点选版本；老月度数据没有窗口时用区间起点，实时报表用区间末。
+		costCfg, hasCfg := costVersions.at(agg.ChannelId, agg.ModelName, costTimeForAgg(agg, costFallbackAt))
 		cost, computed := int64(0), false
 		if hasCfg {
 			cost, computed = costForAgg(costCfg, agg)
@@ -556,12 +751,15 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 			missingByChannelModel[cmKey] = true
 		}
 
+		// 官方原价和客户出价折扣按同一份原价加权：出价折扣口径只取客户折扣，不含分组倍率。
+		listQuota := listQuotaForAgg(agg)
 		apply := func(acc *marginAcc) {
 			acc.Requests += agg.Requests
 			acc.PromptTokens += agg.PromptTokens
 			acc.CompletionTokens += agg.CompletionTokens
 			acc.RevenueQuota += agg.RevenueQuota
-			acc.ListQuota += listQuotaForAgg(agg)
+			acc.ListQuota += listQuota
+			acc.BidDiscountWeight += listQuota * discount
 			if hasCfg {
 				acc.CostMode = costCfg.CostMode
 				acc.CostRatio = costCfg.CostRatio

@@ -5,6 +5,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestComputeCostQuota(t *testing.T) {
@@ -71,5 +74,48 @@ func TestParseExprUnitPrices(t *testing.T) {
 	// cr 不能被误当成 c。
 	if _, _, ok := parseExprUnitPrices(`tier("base", p * 1 + cr * 2)`); ok {
 		t.Fatal("cr 系数不应被当成输出单价")
+	}
+}
+
+// 出价折扣是客户折扣口径：没配客户折扣显示 1，配了才显示配置值。
+func TestBidDiscountRatioUsesCustomerDiscount(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/bid_discount.db"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开 sqlite 失败: %v", err)
+	}
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		model.DB = previous
+	})
+	if err := db.AutoMigrate(
+		&model.ChannelModelCost{},
+		&model.ChannelModelCostHistory{},
+		&model.UserModelDiscount{},
+	); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+
+	aggs := []logCostAgg{{
+		ChannelId: 1, ModelName: "wan3.0-video", UserId: 10,
+		DiscountRatio: 1, GroupRatio: 1, Requests: 1, RevenueQuota: 100,
+	}}
+	filter := GrossMarginFilter{Start: 1, End: 2, Dimension: GrossMarginDimensionUser}
+	report := buildGrossMarginReport(filter, aggs)
+	if len(report.Items) != 1 || report.Items[0].BidDiscountRatio != 1 {
+		t.Fatalf("未配置客户折扣时应显示 1，实际 %+v", report.Items)
+	}
+
+	if err := db.Create(&model.UserModelDiscount{
+		UserId: 10, ModelName: "wan3.0-video", DiscountRatio: 0.35, Enabled: true,
+	}).Error; err != nil {
+		t.Fatalf("写客户折扣失败: %v", err)
+	}
+	report = buildGrossMarginReport(filter, aggs)
+	if len(report.Items) != 1 || report.Items[0].BidDiscountRatio != 0.35 {
+		t.Fatalf("配置客户折扣后应显示 0.35，实际 %+v", report.Items)
 	}
 }

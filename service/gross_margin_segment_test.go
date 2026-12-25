@@ -137,13 +137,16 @@ func TestChannelModelCostHistory(t *testing.T) {
 		t.Fatalf("迁移失败: %v", err)
 	}
 
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.Local).Unix()
 	if err := model.UpsertChannelModelCost(&model.ChannelModelCost{
 		ChannelId: 7, ModelName: "m1", CostMode: model.ChannelCostModeRatio, CostRatio: 0.6,
+		EffectiveTime: base,
 	}); err != nil {
 		t.Fatalf("首次保存失败: %v", err)
 	}
 	if err := model.UpsertChannelModelCost(&model.ChannelModelCost{
 		ChannelId: 7, ModelName: "m1", CostMode: model.ChannelCostModeRatio, CostRatio: 0.5,
+		EffectiveTime: base + 3600,
 	}); err != nil {
 		t.Fatalf("再次保存失败: %v", err)
 	}
@@ -158,6 +161,16 @@ func TestChannelModelCostHistory(t *testing.T) {
 	if items[0].CostRatio != 0.6 {
 		t.Fatalf("历史应记录被覆盖前的 0.6，实际 %v", items[0].CostRatio)
 	}
+	if items[0].EffectiveTime != base {
+		t.Fatalf("历史应记录旧版本生效时间 %d，实际 %d", base, items[0].EffectiveTime)
+	}
+	latest, ok := model.GetChannelModelCostFor(7, "m1")
+	if !ok {
+		t.Fatalf("读取当前进价失败")
+	}
+	if latest.EffectiveTime != base+3600 || latest.CostRatio != 0.5 {
+		t.Fatalf("当前进价应是最新生效时间+新进价，实际 %+v", latest)
+	}
 	if err := model.DeleteChannelModelCostHistory(items[0].Id); err != nil {
 		t.Fatalf("删除历史失败: %v", err)
 	}
@@ -167,5 +180,46 @@ func TestChannelModelCostHistory(t *testing.T) {
 	}
 	if len(after) != 0 {
 		t.Fatalf("删除后应没有历史，实际 %d", len(after))
+	}
+}
+
+// 同一渠道×模型有多个生效时间时，历史版本必须按区间取，而不是永远用当前价格。
+func TestChannelCostVersionIndexByEffectiveTime(t *testing.T) {
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.Local).Unix()
+	idx := newChannelCostVersionIndex(
+		[]model.ChannelModelCost{{
+			Id: 2, ChannelId: 7, ModelName: "m1", CostMode: model.ChannelCostModeRatio,
+			CostRatio: 0.45, EffectiveTime: base + 3600,
+		}},
+		[]model.ChannelModelCostHistory{{
+			Id: 1, ChannelId: 7, ModelName: "m1", CostMode: model.ChannelCostModeRatio,
+			CostRatio: 0.6, EffectiveTime: base,
+		}},
+	)
+	before, ok := idx.at(7, "m1", base+1800)
+	if !ok || before.CostRatio != 0.6 {
+		t.Fatalf("生效前应取历史 0.6，实际 %+v ok=%v", before, ok)
+	}
+	after, ok := idx.at(7, "m1", base+3601)
+	if !ok || after.CostRatio != 0.45 {
+		t.Fatalf("生效后应取当前 0.45，实际 %+v ok=%v", after, ok)
+	}
+
+	// effective_time=0 是升级前存量：按一直生效处理，不启用历史，保护老报表。
+	legacy := newChannelCostVersionIndex(
+		[]model.ChannelModelCost{{Id: 3, ChannelId: 7, ModelName: "m1", CostRatio: 0.5}},
+		[]model.ChannelModelCostHistory{{Id: 1, ChannelId: 7, ModelName: "m1", CostRatio: 0.6, EffectiveTime: base}},
+	)
+	old, ok := legacy.at(7, "m1", base-1)
+	if !ok || old.CostRatio != 0.5 {
+		t.Fatalf("存量配置应一直取当前 0.5，实际 %+v ok=%v", old, ok)
+	}
+
+	windows := costWindows(base-3600, base+7200, idx)
+	if len(windows) != 3 {
+		t.Fatalf("两个生效时间点应把区间切成 3 段，实际 %+v", windows)
+	}
+	if windows[2].Start != base+3600 {
+		t.Fatalf("最后一段应从新生效时间开始，实际 %+v", windows)
 	}
 }

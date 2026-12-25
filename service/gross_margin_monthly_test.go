@@ -160,3 +160,86 @@ func TestChannelMarginBatchDue(t *testing.T) {
 		t.Fatalf("上个月已成功生成后不应重复跑批")
 	}
 }
+
+// 同一渠道×模型月中改价：跑批必须按生效时间切成两段，并分别用对应进价算成本。
+func TestComputeChannelMarginMonthSplitsByCostEffectiveTime(t *testing.T) {
+	path := t.TempDir() + "/margin_monthly_price_change.db"
+	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开 sqlite 失败: %v", err)
+	}
+	previous := model.DB
+	previousLog := model.LOG_DB
+	model.DB = db
+	model.LOG_DB = nil
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		model.DB = previous
+		model.LOG_DB = previousLog
+	})
+	if err := db.AutoMigrate(
+		&model.Log{},
+		&model.ChannelModelCost{},
+		&model.ChannelModelCostHistory{},
+		&model.ChannelMarginMonthlyMeta{},
+	); err != nil {
+		t.Fatalf("迁移失败: %v", err)
+	}
+	// 手工建带时间段三列的表，模拟线上已经存在的 BIGINT 形态。
+	if err := db.Exec(`CREATE TABLE channel_margin_monthly (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		month varchar(7), channel_id INTEGER, channel_name varchar(191),
+		user_id INTEGER, username varchar(191), model_name varchar(128),
+		discount_ratio REAL, group_ratio REAL, requests INTEGER,
+		prompt_tokens INTEGER, completion_tokens INTEGER, revenue_quota INTEGER,
+		list_quota REAL, computed_at INTEGER,
+		segment_start INTEGER, segment_end INTEGER, price_window_start INTEGER
+	)`).Error; err != nil {
+		t.Fatalf("建月度表失败: %v", err)
+	}
+
+	monthStart := time.Date(2026, 10, 1, 0, 0, 0, 0, time.Local)
+	if err := model.UpsertChannelModelCost(&model.ChannelModelCost{
+		ChannelId: 9, ModelName: "wan3.0-video", CostMode: model.ChannelCostModePrice,
+		InputPrice: 0.1, OutputPrice: 0.4,
+		EffectiveTime: monthStart.AddDate(0, 0, 1).Unix(),
+	}); err != nil {
+		t.Fatalf("首次进价失败: %v", err)
+	}
+	if err := model.UpsertChannelModelCost(&model.ChannelModelCost{
+		ChannelId: 9, ModelName: "wan3.0-video", CostMode: model.ChannelCostModePrice,
+		InputPrice: 0.2, OutputPrice: 0.8,
+		EffectiveTime: monthStart.AddDate(0, 0, 15).Unix(),
+	}); err != nil {
+		t.Fatalf("改价失败: %v", err)
+	}
+
+	logs := []model.Log{
+		{ChannelId: 9, ModelName: "wan3.0-video", CreatedAt: monthStart.AddDate(0, 0, 2).Unix(), Type: model.LogTypeConsume, PromptTokens: 1000, CompletionTokens: 500, Quota: 100},
+		{ChannelId: 9, ModelName: "wan3.0-video", CreatedAt: monthStart.AddDate(0, 0, 20).Unix(), Type: model.LogTypeConsume, PromptTokens: 1000, CompletionTokens: 500, Quota: 100},
+	}
+	if err := db.Create(&logs).Error; err != nil {
+		t.Fatalf("插入日志失败: %v", err)
+	}
+
+	month := MonthKey(monthStart)
+	if _, err := ComputeChannelMarginMonth(context.Background(), month, MonthlyMarginComputeOptions{
+		ChunkHours: time.Hour,
+		ChunkSleep: time.Millisecond,
+	}); err != nil {
+		t.Fatalf("跑批失败: %v", err)
+	}
+	report, err := GetMonthlyMarginReport(month, GrossMarginDimensionChannel, 0, nil, nil)
+	if err != nil {
+		t.Fatalf("读取报表失败: %v", err)
+	}
+	if len(report.Items) != 2 {
+		t.Fatalf("月中改价应拆成 2 个时间段，实际 %d: %+v", len(report.Items), report.Items)
+	}
+	// 旧价 150 + 新价 300 = 450；如果整月都用新价是 600，用旧价是 300。
+	if report.TotalCostQuota != 450 {
+		t.Fatalf("跨生效时间成本期望 450，实际 %d", report.TotalCostQuota)
+	}
+}

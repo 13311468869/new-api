@@ -30,6 +30,7 @@ export type ChannelModelCost = {
   input_price: number
   output_price: number
   remark: string
+  effective_time: number
   updated_time: number
 }
 
@@ -50,6 +51,7 @@ export type GrossMarginRow = {
   revenue_quota: number
   list_quota: number
   discount_ratio: number
+  bid_discount_ratio: number
   cost_quota: number
   gross_quota: number
   margin_rate: number

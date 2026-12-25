@@ -28,6 +28,12 @@ type ChannelMarginMonthly struct {
 	RevenueQuota     int64   `json:"revenue_quota"`
 	ListQuota        float64 `json:"list_quota"`
 	ComputedAt       int64   `json:"computed_at"`
+
+	// 跑批窗口只用于写入数据库里的 segment_* 三列，不属于 ChannelMarginMonthly 的常规列；
+	// 用 gorm:"-" 避免 AutoMigrate 按 Go 类型去改线上可能已是 DATETIME 的列。
+	SegmentStartUnix     int64 `json:"-" gorm:"-"`
+	SegmentEndUnix       int64 `json:"-" gorm:"-"`
+	PriceWindowStartUnix int64 `json:"-" gorm:"-"`
 }
 
 func (ChannelMarginMonthly) TableName() string {
@@ -168,27 +174,30 @@ func baseOf(row ChannelMarginMonthly, month string) monthlyRowBase {
 }
 
 // monthlyRowsPayload 按库里的时间段列类型构造插入载荷。
+// 每行可以有自己的跑批区间（按进价生效窗口切片）；旧调用方没有填区间时回退到整月。
 func monthlyRowsPayload(month string, rows []ChannelMarginMonthly) any {
-	start, end, ok := monthBounds(month)
-	if !ok {
+	monthStart, monthEnd, ok := monthBounds(month)
+	kind := segmentColumns().kind
+	if !ok || kind == segmentKindMissing {
 		payload := make([]monthlyRowBase, 0, len(rows))
 		for _, row := range rows {
 			payload = append(payload, baseOf(row, month))
 		}
 		return &payload
 	}
-	kind, startVal, endVal, windowVal, hasSeg := SegmentWriteValues(start, end)
-	if !hasSeg {
-		payload := make([]monthlyRowBase, 0, len(rows))
-		for _, row := range rows {
-			payload = append(payload, baseOf(row, month))
-		}
-		return &payload
-	}
+
 	switch kind {
 	case segmentKindInt:
 		payload := make([]monthlyRowIntSegment, 0, len(rows))
 		for _, row := range rows {
+			start, end, windowStart := row.SegmentStartUnix, row.SegmentEndUnix, row.PriceWindowStartUnix
+			if start <= 0 || end <= 0 {
+				start, end = monthStart, monthEnd
+			}
+			if windowStart <= 0 {
+				windowStart = start
+			}
+			_, startVal, endVal, windowVal, _ := SegmentWriteValuesAt(start, end, windowStart)
 			payload = append(payload, monthlyRowIntSegment{
 				Base:             baseOf(row, month),
 				SegmentStart:     startVal.(int64),
@@ -200,6 +209,14 @@ func monthlyRowsPayload(month string, rows []ChannelMarginMonthly) any {
 	default:
 		payload := make([]monthlyRowTimeSegment, 0, len(rows))
 		for _, row := range rows {
+			start, end, windowStart := row.SegmentStartUnix, row.SegmentEndUnix, row.PriceWindowStartUnix
+			if start <= 0 || end <= 0 {
+				start, end = monthStart, monthEnd
+			}
+			if windowStart <= 0 {
+				windowStart = start
+			}
+			_, startVal, endVal, windowVal, _ := SegmentWriteValuesAt(start, end, windowStart)
 			payload = append(payload, monthlyRowTimeSegment{
 				Base:             baseOf(row, month),
 				SegmentStart:     startVal.(string),

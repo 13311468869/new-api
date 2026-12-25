@@ -122,18 +122,21 @@ func GetChannelMarginMonthlySegments(month string) map[int64]MonthSegment {
 	return segments
 }
 
-// SegmentWriteValues 把跑批的整月区间换算成三列该写的值。
+// SegmentWriteValues 把整月区间换算成三列该写的值；价格窗口起点默认等于区间起点。
 // ok=false 表示表里没有时间段列，调用方照旧写、不带这三列。
-//
-// 这里写「整月一个价格窗口」：本仓库的跑批不按进价生效时间切片，
-// 但区间必须写进去，否则重算一次就把已有时间段抹成空。
 func SegmentWriteValues(start, end int64) (kind segmentKind, startVal, endVal, windowVal any, ok bool) {
+	return SegmentWriteValuesAt(start, end, start)
+}
+
+// SegmentWriteValuesAt 把跑批的一个真实时间区间换算成三列该写的值。
+// windowStart 是这个区间对应的进价窗口起点；仅当区间起点就是窗口起点时两者相同。
+func SegmentWriteValuesAt(start, end, windowStart int64) (kind segmentKind, startVal, endVal, windowVal any, ok bool) {
 	info := segmentColumns()
 	switch info.kind {
 	case segmentKindInt:
-		return info.kind, start, end, start, true
+		return info.kind, start, end, windowStart, true
 	case segmentKindTime:
-		return info.kind, formatSegmentTime(start), formatSegmentTime(end), formatSegmentTime(start), true
+		return info.kind, formatSegmentTime(start), formatSegmentTime(end), formatSegmentTime(windowStart), true
 	default:
 		return segmentKindMissing, nil, nil, nil, false
 	}

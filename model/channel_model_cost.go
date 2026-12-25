@@ -27,7 +27,10 @@ type ChannelModelCost struct {
 	InputPrice  float64 `json:"input_price" gorm:"default:0"`             // price 模式：$ / 1M input tokens
 	OutputPrice float64 `json:"output_price" gorm:"default:0"`            // price 模式：$ / 1M output tokens
 	Remark      string  `json:"remark" gorm:"size:255;default:''"`
-	UpdatedTime int64   `json:"updated_time" gorm:"bigint;default:0"`
+	// EffectiveTime 是这条进价的生效起点（unix 秒）。
+	// 0 表示升级前的存量配置：没有明确生效时间，按「一直生效」处理，避免改写历史月份成本。
+	EffectiveTime int64 `json:"effective_time" gorm:"bigint;default:0"`
+	UpdatedTime   int64 `json:"updated_time" gorm:"bigint;default:0"`
 }
 
 func (ChannelModelCost) TableName() string {
@@ -56,6 +59,9 @@ func normalizeChannelModelCost(c *ChannelModelCost) error {
 	if c.InputPrice < 0 || c.OutputPrice < 0 {
 		return errors.New("进价单价不能为负数")
 	}
+	if c.EffectiveTime < 0 {
+		return errors.New("生效时间无效")
+	}
 	if len([]rune(c.Remark)) > 255 {
 		c.Remark = string([]rune(c.Remark)[:255])
 	}
@@ -63,29 +69,55 @@ func normalizeChannelModelCost(c *ChannelModelCost) error {
 	return nil
 }
 
-// UpsertChannelModelCost 同一渠道同一模型只保留一条配置。
+// UpsertChannelModelCost 同一渠道同一模型只保留一条「当前/最新」配置；
+// 更早的配置按生效时间留档到 channel_model_cost_histories，供毛利按时间段回算。
+//
+// 生效时间规则：
+//   - 不填生效时间：按「立即生效」处理；存量 effective_time=0 被编辑后自然转成正式版本；
+//   - 新生效时间早于当前生效时间：拒绝，避免把时间线倒序写乱；
+//   - 生效时间没变：同一版本内修正价格/备注，不重复写历史。
 func UpsertChannelModelCost(c *ChannelModelCost) error {
 	if err := normalizeChannelModelCost(c); err != nil {
 		return err
 	}
+	now := c.UpdatedTime
 	var existing ChannelModelCost
 	err := DB.Where("channel_id = ? AND model_name = ?", c.ChannelId, c.ModelName).First(&existing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if c.EffectiveTime <= 0 {
+			c.EffectiveTime = now
+		}
 		return DB.Create(c).Error
 	}
 	if err != nil {
 		return err
 	}
-	// 覆盖之前先把旧配置留档，页面上的「历史」才有东西可看。
-	// 必须在赋值之前留：这里要存的是「被替换掉的那份」。
-	recordChannelModelCostHistory(&existing)
+
+	oldEffective := existing.EffectiveTime
+	newEffective := c.EffectiveTime
+	if newEffective <= 0 {
+		// 不填生效时间按「立即生效」处理；存量 effective_time=0 被编辑后
+		// 会自然转成有生效时间的正式版本。
+		newEffective = now
+	}
+	if oldEffective > 0 && newEffective > 0 && newEffective < oldEffective {
+		return errors.New("生效时间不能早于当前配置的生效时间")
+	}
+
+	// 生效时间变了才留档；同一生效时间下改价格视为修正这一版，不重复写历史。
+	if oldEffective != newEffective {
+		recordChannelModelCostHistory(&existing)
+	}
 	existing.CostMode = c.CostMode
 	existing.CostRatio = c.CostRatio
 	existing.InputPrice = c.InputPrice
 	existing.OutputPrice = c.OutputPrice
 	existing.Remark = c.Remark
+	existing.EffectiveTime = newEffective
 	existing.UpdatedTime = c.UpdatedTime
 	c.Id = existing.Id
+	c.EffectiveTime = newEffective
+	c.UpdatedTime = existing.UpdatedTime
 	return DB.Save(&existing).Error
 }
 
@@ -124,7 +156,7 @@ func recordChannelModelCostHistory(prev *ChannelModelCost) {
 		InputPrice:    prev.InputPrice,
 		OutputPrice:   prev.OutputPrice,
 		Remark:        prev.Remark,
-		EffectiveTime: prev.UpdatedTime,
+		EffectiveTime: prev.EffectiveTime,
 		CreatedTime:   common.GetTimestamp(),
 	}
 	if err := DB.Create(entry).Error; err != nil {
@@ -139,8 +171,17 @@ func ListChannelModelCostHistories(channelId int, modelName string) ([]ChannelMo
 	}
 	items := make([]ChannelModelCostHistory, 0, 16)
 	err := DB.Where("channel_id = ? AND model_name = ?", channelId, modelName).
-		Order("id DESC").
+		Order("effective_time DESC, id DESC").
 		Limit(200).
+		Find(&items).Error
+	return items, err
+}
+
+// ListAllChannelModelCostHistories 一次读出全部历史版本，供毛利跑批按时间段回算。
+// 历史表本身不大；按渠道/模型/生效时间排序，方便调用方构建时间线。
+func ListAllChannelModelCostHistories() ([]ChannelModelCostHistory, error) {
+	items := make([]ChannelModelCostHistory, 0, 64)
+	err := DB.Order("channel_id asc, model_name asc, effective_time asc, id asc").
 		Find(&items).Error
 	return items, err
 }
