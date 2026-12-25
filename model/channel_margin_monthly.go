@@ -10,8 +10,8 @@ import (
 // ChannelMarginMonthly 是按自然月预聚合的渠道毛利明细行。
 //
 // 粒度与运行时的聚合桶一致：渠道 × 模型 × 用户 × 日志记录的客户折扣 × 分组倍率。
-// 只存「原始事实」（实收、官方原价、token、请求数），成本在查询时按当前进价配置计算，
-// 这样管理员改了进价不用等下一次跑批，历史月份的成本口径也不会被冻死。
+// 只存「原始事实」（实收、官方原价、token、请求数），成本在查询时按该行
+// price_window_start 对应的进价历史版本计算；同价重复保存不会制造新行。
 type ChannelMarginMonthly struct {
 	Id               int64   `json:"id" gorm:"primaryKey"`
 	Month            string  `json:"month" gorm:"type:varchar(7);index:idx_channel_margin_month,priority:1"`

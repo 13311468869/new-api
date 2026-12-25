@@ -178,7 +178,9 @@ func computeMonthlyMarginRows(ctx context.Context, month string, start, end int6
 					COUNT(*) as requests,
 					SUM(prompt_tokens) as prompt_tokens,
 					SUM(completion_tokens) as completion_tokens,
-					SUM(quota) as revenue_quota`,
+					SUM(quota) as revenue_quota,
+					MIN(created_at) as first_request_at,
+					MAX(created_at) + 1 as last_request_at`,
 					discountRatioExpr(), groupRatioExpr())).
 				Where("type = ? AND created_at >= ? AND created_at < ?", model.LogTypeConsume, chunkStart, chunkEnd).
 				Group("channel_id, model_name, user_id, discount_ratio, group_ratio")
@@ -186,8 +188,10 @@ func computeMonthlyMarginRows(ctx context.Context, month string, start, end int6
 				return nil, err
 			}
 
-			for _, agg := range chunkAg {
-				mergeLogCostAgg(windowAggs, agg)
+			for i := range chunkAg {
+				// 月度表的折扣来自日志，1 也是真实的历史值，读表时不能再回填。
+				chunkAg[i].DiscountAuthoritative = true
+				mergeLogCostAgg(windowAggs, chunkAg[i])
 			}
 			state.chunks++
 			processed += int(chunkEnd - chunkStart)
@@ -203,12 +207,18 @@ func computeMonthlyMarginRows(ctx context.Context, month string, start, end int6
 		}
 
 		// 同一个价格窗口跨多个小时片段的数字合并完，再打上这个窗口的时间段。
+		// 时间段优先使用真实的首末请求时间；只有该窗口没有日志时才退回价格窗口边界。
+		// 这样报表不会再出现“12-18 20:55 ~ 12-21 15:40”这种由别渠道改价切出来的空区间。
 		for key, agg := range windowAggs {
 			agg.SegmentStartUnix = priceWindow.Start
 			agg.SegmentEndUnix = priceWindow.End
 			agg.PriceWindowStartUnix = priceWindow.Start
-			agg.SegmentStart = formatMarginTime(priceWindow.Start)
-			agg.SegmentEnd = formatMarginTime(priceWindow.End)
+			if agg.FirstRequestAt > 0 && agg.LastRequestAt > agg.FirstRequestAt {
+				agg.SegmentStartUnix = agg.FirstRequestAt
+				agg.SegmentEndUnix = agg.LastRequestAt
+			}
+			agg.SegmentStart = formatMarginTime(agg.SegmentStartUnix)
+			agg.SegmentEnd = formatMarginTime(agg.SegmentEndUnix)
 			agg.PriceWindowStart = formatMarginTime(priceWindow.Start)
 			aggs[marginKey(priceWindow.Start, key)] = agg
 		}
@@ -217,7 +227,7 @@ func computeMonthlyMarginRows(ctx context.Context, month string, start, end int6
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	state.rows = monthlyRowsFromAggs(month, aggs)
+	state.rows = monthlyRowsFromAggs(month, aggs, costVersions)
 	return state, nil
 }
 
@@ -237,41 +247,75 @@ func mergeLogCostAgg(target map[string]logCostAgg, agg logCostAgg) {
 	merged, ok := target[key]
 	if !ok {
 		merged = logCostAgg{
-			ChannelId:     agg.ChannelId,
-			ModelName:     agg.ModelName,
-			UserId:        agg.UserId,
-			DiscountRatio: agg.DiscountRatio,
-			GroupRatio:    agg.GroupRatio,
+			ChannelId:             agg.ChannelId,
+			ModelName:             agg.ModelName,
+			UserId:                agg.UserId,
+			DiscountRatio:         agg.DiscountRatio,
+			GroupRatio:            agg.GroupRatio,
+			DiscountAuthoritative: agg.DiscountAuthoritative,
+			FirstRequestAt:        agg.FirstRequestAt,
+			LastRequestAt:         agg.LastRequestAt,
 		}
 	}
 	merged.Requests += agg.Requests
 	merged.PromptTokens += agg.PromptTokens
 	merged.CompletionTokens += agg.CompletionTokens
 	merged.RevenueQuota += agg.RevenueQuota
+	if agg.FirstRequestAt > 0 && (merged.FirstRequestAt == 0 || agg.FirstRequestAt < merged.FirstRequestAt) {
+		merged.FirstRequestAt = agg.FirstRequestAt
+	}
+	if agg.LastRequestAt > merged.LastRequestAt {
+		merged.LastRequestAt = agg.LastRequestAt
+	}
+	merged.DiscountAuthoritative = merged.DiscountAuthoritative || agg.DiscountAuthoritative
 	target[key] = merged
 }
 
-func monthlyRowsFromAggs(month string, aggs map[string]logCostAgg) []model.ChannelMarginMonthly {
+func monthlyRowsFromAggs(month string, aggs map[string]logCostAgg, costs *channelCostVersionIndex) []model.ChannelMarginMonthly {
 	now := common.GetTimestamp()
-	rows := make([]model.ChannelMarginMonthly, 0, len(aggs))
+	// 跑批仍按小时间片扫描，避免一次性拖垮数据库；但写表时按“真实变化”合并：
+	// 渠道 × 模型 × 用户 × 出价折扣 × 分组倍率 × 进价数值。
+	// 别的渠道改价、或者同价重复保存一版，不会再把当前渠道拆出多条记录。
+	merged := make(map[string]*model.ChannelMarginMonthly, len(aggs))
 	for _, agg := range aggs {
-		rows = append(rows, model.ChannelMarginMonthly{
-			Month:                month,
-			ChannelId:            agg.ChannelId,
-			UserId:               agg.UserId,
-			ModelName:            agg.ModelName,
-			DiscountRatio:        agg.DiscountRatio,
-			GroupRatio:           agg.GroupRatio,
-			Requests:             agg.Requests,
-			PromptTokens:         agg.PromptTokens,
-			CompletionTokens:     agg.CompletionTokens,
-			RevenueQuota:         agg.RevenueQuota,
-			ListQuota:            listQuotaForAgg(agg),
-			ComputedAt:           now,
-			SegmentStartUnix:     agg.SegmentStartUnix,
-			SegmentEndUnix:       agg.SegmentEndUnix,
-			PriceWindowStartUnix: agg.PriceWindowStartUnix,
-		})
+		cfg, _ := costs.at(agg.ChannelId, agg.ModelName, agg.PriceWindowStartUnix)
+		signature := channelCostSignature(cfg)
+		key := marginKey(agg.ChannelId, agg.ModelName, agg.UserId, agg.DiscountRatio, agg.GroupRatio, signature)
+		row, ok := merged[key]
+		if !ok {
+			row = &model.ChannelMarginMonthly{
+				Month:                month,
+				ChannelId:            agg.ChannelId,
+				UserId:               agg.UserId,
+				ModelName:            agg.ModelName,
+				DiscountRatio:        agg.DiscountRatio,
+				GroupRatio:           agg.GroupRatio,
+				ComputedAt:           now,
+				SegmentStartUnix:     agg.SegmentStartUnix,
+				SegmentEndUnix:       agg.SegmentEndUnix,
+				PriceWindowStartUnix: agg.PriceWindowStartUnix,
+			}
+			merged[key] = row
+		}
+		row.Requests += agg.Requests
+		row.PromptTokens += agg.PromptTokens
+		row.CompletionTokens += agg.CompletionTokens
+		row.RevenueQuota += agg.RevenueQuota
+		row.ListQuota += listQuotaForAgg(agg)
+		if agg.SegmentStartUnix > 0 && (row.SegmentStartUnix == 0 || agg.SegmentStartUnix < row.SegmentStartUnix) {
+			row.SegmentStartUnix = agg.SegmentStartUnix
+		}
+		if agg.SegmentEndUnix > row.SegmentEndUnix {
+			row.SegmentEndUnix = agg.SegmentEndUnix
+		}
+		if agg.PriceWindowStartUnix > 0 && (row.PriceWindowStartUnix == 0 || agg.PriceWindowStartUnix < row.PriceWindowStartUnix) {
+			row.PriceWindowStartUnix = agg.PriceWindowStartUnix
+		}
+	}
+
+	rows := make([]model.ChannelMarginMonthly, 0, len(merged))
+	for _, row := range merged {
+		rows = append(rows, *row)
 	}
 	// 稳定排序，便于对账与重现。
 	sort.Slice(rows, func(i, j int) bool {
@@ -371,19 +415,20 @@ func GetMonthlyMarginReport(month, dimension string, channelId int, userIds []in
 			windowUnix = segmentUnix(seg.SegmentStart)
 		}
 		aggs = append(aggs, logCostAgg{
-			ChannelId:            row.ChannelId,
-			ModelName:            row.ModelName,
-			UserId:               row.UserId,
-			DiscountRatio:        row.DiscountRatio,
-			GroupRatio:           row.GroupRatio,
-			Requests:             row.Requests,
-			PromptTokens:         row.PromptTokens,
-			CompletionTokens:     row.CompletionTokens,
-			RevenueQuota:         row.RevenueQuota,
-			SegmentStart:         startText,
-			SegmentEnd:           endText,
-			PriceWindowStart:     windowText,
-			PriceWindowStartUnix: windowUnix,
+			ChannelId:             row.ChannelId,
+			ModelName:             row.ModelName,
+			UserId:                row.UserId,
+			DiscountRatio:         row.DiscountRatio,
+			GroupRatio:            row.GroupRatio,
+			Requests:              row.Requests,
+			PromptTokens:          row.PromptTokens,
+			CompletionTokens:      row.CompletionTokens,
+			RevenueQuota:          row.RevenueQuota,
+			SegmentStart:          startText,
+			SegmentEnd:            endText,
+			PriceWindowStart:      windowText,
+			PriceWindowStartUnix:  windowUnix,
+			DiscountAuthoritative: true,
 		})
 	}
 

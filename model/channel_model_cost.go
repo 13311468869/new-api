@@ -103,6 +103,18 @@ func UpsertChannelModelCost(c *ChannelModelCost) error {
 	if oldEffective > 0 && newEffective > 0 && newEffective < oldEffective {
 		return errors.New("生效时间不能早于当前配置的生效时间")
 	}
+	// 当前配置可能已经被历史地“倒挂”保存过；保存新版本时也要挡住更早的生效时间，
+	// 否则等于用一条旧时间覆盖掉已经存在的晚版本，报表会静默按旧价算。
+	if newEffective > 0 {
+		var latestHistory ChannelModelCostHistory
+		if err := DB.Where("channel_id = ? AND model_name = ?", c.ChannelId, c.ModelName).
+			Order("effective_time DESC, id DESC").
+			Limit(1).
+			Find(&latestHistory).Error; err == nil &&
+			latestHistory.Id > 0 && newEffective < latestHistory.EffectiveTime {
+			return errors.New("生效时间不能早于历史版本的生效时间")
+		}
+	}
 
 	// 生效时间变了才留档；同一生效时间下改价格视为修正这一版，不重复写历史。
 	if oldEffective != newEffective {

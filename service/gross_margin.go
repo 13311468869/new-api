@@ -166,6 +166,11 @@ type logCostAgg struct {
 	SegmentStartUnix     int64 `json:"-"`
 	SegmentEndUnix       int64 `json:"-"`
 	PriceWindowStartUnix int64 `json:"-"`
+	// 月度表里的折扣是当时日志记录的真实事实，读表时不能再拿“当前客户折扣”回填；
+	// 实时查询（日志字段缺失）仍允许按当前配置兜底。
+	DiscountAuthoritative bool  `json:"-"`
+	FirstRequestAt        int64 `json:"-"`
+	LastRequestAt         int64 `json:"-"`
 }
 
 // listQuotaForAgg 把实收复原成官方原价。
@@ -488,13 +493,12 @@ func newChannelCostVersionIndex(rows []model.ChannelModelCost, histories []model
 		cur, ok := current[marginKey(history.ChannelId, history.ModelName)]
 		// 当前配置被删除时不回退历史，保持「删掉即不再计成本」的原行为。
 		// 当前配置仍是「一直生效」时也不启用历史，避免存量报表被改写。
-		if !ok || cur.EffectiveTime <= 0 {
+		if !ok || cur.EffectiveTime <= 0 || history.EffectiveTime <= 0 {
 			continue
 		}
-		// 只接受早于当前配置的历史版本；等于或晚于当前生效时间的快照忽略，避免时间线倒挂。
-		if history.EffectiveTime >= cur.EffectiveTime {
-			continue
-		}
+		// 历史版本必须全部进入时间线。即使当前配置的生效时间被误填成更早时间，
+		// 也不能把更晚的历史版本悄悄丢掉；否则报表会一直按旧价算，且看不出来。
+		// 保存入口会拒绝新的倒挂配置，这里负责把已经存在的倒挂历史尽量还原。
 		idx.byChannel[history.ChannelId][history.ModelName] = append(
 			idx.byChannel[history.ChannelId][history.ModelName],
 			channelCostVersion{
@@ -577,6 +581,15 @@ func (idx *channelCostVersionIndex) collectBoundaries(start, end int64, dst map[
 type costWindow struct {
 	Start int64
 	End   int64
+}
+
+// channelCostSignature 是进价的“数值指纹”。同一渠道同一模型即使改了生效时间，
+// 只要进价数值没变，仍算同一档价格，月度明细不应再拆一条。
+func channelCostSignature(cfg *model.ChannelModelCost) string {
+	if cfg == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s|%.6f|%.6f|%.6f", cfg.CostMode, cfg.CostRatio, cfg.InputPrice, cfg.OutputPrice)
 }
 
 func costWindows(start, end int64, idx *channelCostVersionIndex) []costWindow {
@@ -723,12 +736,14 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 	}
 
 	for _, agg := range aggs {
-		// 日志里的折扣优先；老流水没有这个字段时按当前配置兜底。
+		// 日志里的折扣是历史事实；月度表读出来的折扣也是当时日志的事实，
+		// 即使等于 1 也不能再拿今天配置的客户折扣去改写历史。
+		// 只有实时查询里日志确实没有折扣字段时才允许按当前配置兜底。
 		discount := agg.DiscountRatio
 		if discount <= 0 {
 			discount = 1
 		}
-		if discount == 1 {
+		if discount == 1 && !agg.DiscountAuthoritative {
 			if ratio, ok := configuredDiscount(agg.UserId, agg.ModelName); ok {
 				discount = ratio
 			}
