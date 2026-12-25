@@ -59,18 +59,23 @@ func TestAffiliateCustomersAndUsage(t *testing.T) {
 		t.Fatalf("月份区间失败: %v", err)
 	}
 	inMonth := start + 3600
-	prevMonth := start - 86400*10
+	// 故意留一批和月表不一致的消费日志：如果实现回退到 logs，下面的断言会失败。
 	logs := []model.Log{
-		{UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 1000, PromptTokens: 10, CompletionTokens: 5, CreatedAt: inMonth},
-		{UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 2000, PromptTokens: 20, CompletionTokens: 10, CreatedAt: inMonth + 100},
-		{UserId: 10, Type: model.LogTypeConsume, ModelName: "m-b", Quota: 3000, PromptTokens: 30, CompletionTokens: 15, CreatedAt: inMonth + 200},
-		{UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 4000, CreatedAt: prevMonth}, // 上月不计入
-		{UserId: 11, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 500, CreatedAt: inMonth + 500},
-		{UserId: 12, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 600, CreatedAt: inMonth + 600},
-		{UserId: 10, Type: 1, ModelName: "m-a", Quota: 7000, CreatedAt: inMonth + 700}, // 非消费日志不计入
+		{UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 9000, CreatedAt: inMonth},
+		{UserId: 11, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 1000, CreatedAt: inMonth + 100},
 	}
 	if err := db.Create(&logs).Error; err != nil {
 		t.Fatalf("写入日志失败: %v", err)
+	}
+	monthly := []model.ChannelMarginMonthly{
+		{Month: "2026-12", ChannelId: 1, UserId: 10, ModelName: "m-a", Requests: 2, RevenueQuota: 3000, PromptTokens: 30, CompletionTokens: 15, DiscountRatio: 1, GroupRatio: 1},
+		{Month: "2026-12", ChannelId: 2, UserId: 10, ModelName: "m-b", Requests: 1, RevenueQuota: 3000},
+		{Month: "2026-12", ChannelId: 1, UserId: 11, ModelName: "m-a", Requests: 1, RevenueQuota: 500},
+		{Month: "2026-12", ChannelId: 1, UserId: 12, ModelName: "m-a", Requests: 1, RevenueQuota: 600},
+		{Month: "2026-11", ChannelId: 1, UserId: 10, ModelName: "m-a", Requests: 9, RevenueQuota: 9000},
+	}
+	if err := db.Create(&monthly).Error; err != nil {
+		t.Fatalf("写入月表失败: %v", err)
 	}
 
 	customers, total, err := GetAffiliateCustomers(1, "2026-12", 1, 20)
@@ -104,14 +109,18 @@ func TestAffiliateCustomersAndUsage(t *testing.T) {
 	if len(usage) != 2 {
 		t.Fatalf("期望 2 个模型，得到 %d", len(usage))
 	}
-	if usage[0].ModelName != "m-b" || usage[0].Quota != 3000 || usage[0].Requests != 1 {
-		t.Fatalf("排序或聚合不对: %+v", usage[0])
+	usageByModel := map[string]AffiliateModelUsage{}
+	for _, row := range usage {
+		usageByModel[row.ModelName] = row
 	}
-	if usage[1].ModelName != "m-a" || usage[1].Quota != 3000 || usage[1].Requests != 2 {
-		t.Fatalf("m-a 应为 2 次/3000，得到 %+v", usage[1])
+	if row := usageByModel["m-b"]; row.Quota != 3000 || row.Requests != 1 {
+		t.Fatalf("m-b 应为 1 次/3000，得到 %+v", row)
 	}
-	if usage[1].PromptTokens != 30 || usage[1].CompletionTokens != 15 {
-		t.Fatalf("token 聚合不对: %+v", usage[1])
+	if row := usageByModel["m-a"]; row.Quota != 3000 || row.Requests != 2 {
+		t.Fatalf("m-a 应为 2 次/3000，得到 %+v", row)
+	}
+	if row := usageByModel["m-a"]; row.PromptTokens != 30 || row.CompletionTokens != 15 {
+		t.Fatalf("token 聚合不对: %+v", row)
 	}
 
 	// 越权：inviter 1 不能查 inviter 2 的客户
@@ -166,17 +175,20 @@ func TestAffiliateSummary(t *testing.T) {
 		t.Fatalf("月份区间失败: %v", err)
 	}
 	inMonth := start + 3600
-	prevMonth := start - 86400*10
-	logs := []model.Log{
-		{UserId: 30, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 1000, CreatedAt: inMonth},
-		{UserId: 30, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 2000, CreatedAt: inMonth + 10},
-		{UserId: 31, Type: model.LogTypeConsume, ModelName: "m-b", Quota: 500, CreatedAt: inMonth + 20},
-		{UserId: 32, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 9000, CreatedAt: prevMonth}, // 上月不计
-		{UserId: 33, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 7000, CreatedAt: inMonth},   // 他人客户不计
-		{UserId: 30, Type: 1, ModelName: "m-a", Quota: 8000, CreatedAt: inMonth},                      // 非消费不计
-	}
-	if err := db.Create(&logs).Error; err != nil {
+	// 留一条与月表不一致的日志，确认汇总不再读 logs。
+	if err := db.Create(&model.Log{
+		UserId: 30, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 9000, CreatedAt: inMonth,
+	}).Error; err != nil {
 		t.Fatalf("写入日志失败: %v", err)
+	}
+	monthly := []model.ChannelMarginMonthly{
+		{Month: "2026-12", ChannelId: 1, UserId: 30, ModelName: "m-a", Requests: 2, RevenueQuota: 3000},
+		{Month: "2026-12", ChannelId: 1, UserId: 31, ModelName: "m-b", Requests: 1, RevenueQuota: 500},
+		{Month: "2026-11", ChannelId: 1, UserId: 32, ModelName: "m-a", Requests: 1, RevenueQuota: 9000},
+		{Month: "2026-12", ChannelId: 1, UserId: 33, ModelName: "m-a", Requests: 1, RevenueQuota: 7000},
+	}
+	if err := db.Create(&monthly).Error; err != nil {
+		t.Fatalf("写入月表失败: %v", err)
 	}
 
 	summary, err := GetAffiliateSummary(1, "2026-12")
@@ -389,6 +401,48 @@ func TestSendLowBalanceReminderEmailOncePerDay(t *testing.T) {
 	}
 }
 
+func TestAffiliateNeverFallsBackToLogs(t *testing.T) {
+	db := setupAffiliateDB(t)
+	if err := db.Create(&[]model.User{
+		{Id: 1, Username: "boss", AffCode: "B001"},
+		{Id: 10, Username: "custA", AffCode: "C010", InviterId: 1, Quota: 5000, Status: 1, CreatedAt: 100},
+	}).Error; err != nil {
+		t.Fatalf("写入用户失败: %v", err)
+	}
+	start, _, err := MonthRange("2026-12")
+	if err != nil {
+		t.Fatalf("月份区间失败: %v", err)
+	}
+	if err := db.Create(&model.Log{
+		UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", Quota: 6000, CreatedAt: start + 3600,
+	}).Error; err != nil {
+		t.Fatalf("写入日志失败: %v", err)
+	}
+
+	// 月表没有该月数据时，显示 0，不回退到 logs 的 1 次/6000。
+	customers, _, err := GetAffiliateCustomers(1, "2026-12", 1, 20)
+	if err != nil {
+		t.Fatalf("查询客户失败: %v", err)
+	}
+	if len(customers) != 1 || customers[0].MonthRequests != 0 || customers[0].MonthQuota != 0 {
+		t.Fatalf("月表无数据时应为 0，得到 %+v", customers)
+	}
+	summary, err := GetAffiliateSummary(1, "2026-12")
+	if err != nil {
+		t.Fatalf("查询汇总失败: %v", err)
+	}
+	if summary.ActiveCustomers != 0 || summary.MonthRequests != 0 || summary.MonthQuota != 0 {
+		t.Fatalf("月表无数据时汇总应为 0，得到 %+v", summary)
+	}
+	usage, err := GetAffiliateCustomerUsage(1, 10, "2026-12")
+	if err != nil {
+		t.Fatalf("查询模型消费失败: %v", err)
+	}
+	if len(usage) != 0 {
+		t.Fatalf("月表无数据时模型消费应为空，得到 %+v", usage)
+	}
+}
+
 func TestAffiliateCommissionUsesMonthlyGross(t *testing.T) {
 	db := setupAffiliateDB(t)
 	if err := db.Create(&model.User{Id: 1, Username: "boss", AffCode: "B001", Quota: 100}).Error; err != nil {
@@ -404,11 +458,18 @@ func TestAffiliateCommissionUsesMonthlyGross(t *testing.T) {
 	if err != nil {
 		t.Fatalf("月份区间失败: %v", err)
 	}
+	// 日志故意写成更大的金额，确保毛利只读月表。
 	if err := db.Create(&model.Log{
 		UserId: 10, Type: model.LogTypeConsume, ModelName: "m-a", ChannelId: 7,
-		Quota: 1000, CreatedAt: start + 3600,
+		Quota: 8000, CreatedAt: start + 3600,
 	}).Error; err != nil {
 		t.Fatalf("写入消费日志失败: %v", err)
+	}
+	if err := db.Create(&model.ChannelMarginMonthly{
+		Month: "2026-12", ChannelId: 7, UserId: 10, ModelName: "m-a",
+		Requests: 1, RevenueQuota: 1000, DiscountRatio: 1, GroupRatio: 1,
+	}).Error; err != nil {
+		t.Fatalf("写入月表失败: %v", err)
 	}
 
 	customers, _, err := GetAffiliateCustomers(1, "2026-12", 1, 20)

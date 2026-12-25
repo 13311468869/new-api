@@ -9,7 +9,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-// AffiliateCustomer 是一行「我的客户」：被当前用户推荐注册的下线，附带本月消费概况。
+// AffiliateCustomer 是一行「我的客户」：被当前用户推荐注册的下线，附带所选月份消费概况。
+// 请求数、消费额、毛利与提成全部来自 channel_margin_monthly 月度表，不实时扫 logs。
 type AffiliateCustomer struct {
 	UserId        int    `json:"user_id"`
 	Username      string `json:"username"`
@@ -64,25 +65,10 @@ func AffiliateCommissionQuota(grossQuota int64) int64 {
 }
 
 // affiliateGrossByUser 汇总指定月份、指定客户各自的毛利。
-// 已跑批的月份读 channel_margin_monthly；当月或还没跑批的月份现场扫消费日志，
-// 保证「我的客户」当月提成不会因为月底才跑批而一直是 0。
+// 只读 channel_margin_monthly 月度表：该月跑批后就有快照；跑批失败或尚未跑批时，
+// 继续显示表里上一次成功写入的旧数据，不回退去扫 logs。
 func affiliateGrossByUser(month string, userIds []int) (map[int]int64, error) {
-	start, end, err := MonthRange(month)
-	if err != nil {
-		return nil, err
-	}
-	var report *GrossMarginReport
-	meta, _ := model.GetChannelMarginMonthlyMeta(month)
-	if meta != nil && meta.Status == model.ChannelMarginMonthlyStatusSucceeded {
-		report, err = GetMonthlyMarginReport(month, GrossMarginDimensionUser, 0, userIds, nil)
-	} else {
-		report, err = GetGrossMarginReportWithFilter(GrossMarginFilter{
-			Start:     start,
-			End:       end,
-			UserIds:   userIds,
-			Dimension: GrossMarginDimensionUser,
-		})
-	}
+	report, err := GetMonthlyMarginReport(month, GrossMarginDimensionUser, 0, userIds, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +82,9 @@ func affiliateGrossByUser(month string, userIds []int) (map[int]int64, error) {
 }
 
 type customerAggRow struct {
-	UserId     int
-	Requests   int64
-	Quota      int64
-	LastActive int64
+	UserId   int
+	Requests int64
+	Quota    int64
 }
 
 // GetAffiliateCustomers 返回 inviterId 名下的客户列表（按注册时间倒序分页），
@@ -117,8 +102,7 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 	if month == "" {
 		month = MonthKey(time.Now())
 	}
-	start, end, err := MonthRange(month)
-	if err != nil {
+	if _, _, err := MonthRange(month); err != nil {
 		return nil, 0, err
 	}
 
@@ -128,7 +112,7 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 	}
 
 	var customers []AffiliateCustomer
-	err = model.DB.Model(&model.User{}).
+	err := model.DB.Model(&model.User{}).
 		Select("id as user_id, username, IFNULL(display_name,'') as display_name, quota, status, created_at, low_balance_reminder_threshold, low_balance_reminder_last_sent_at").
 		Where("inviter_id = ?", inviterId).
 		Order("created_at DESC, id DESC").
@@ -146,11 +130,10 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 		ids = append(ids, c.UserId)
 	}
 	var aggs []customerAggRow
-	err = model.LOG_DB.Table("logs").
-		Select("user_id, COUNT(*) as requests, COALESCE(SUM(quota),0) as quota, MAX(created_at) as last_active").
+	err = model.DB.Table("channel_margin_monthly").
+		Select("user_id, COALESCE(SUM(requests),0) as requests, COALESCE(SUM(revenue_quota),0) as quota").
+		Where("month = ?", month).
 		Where("user_id IN ?", ids).
-		Where("type = ?", model.LogTypeConsume).
-		Where("created_at >= ? AND created_at < ?", start, end).
 		Group("user_id").
 		Scan(&aggs).Error
 	if err != nil {
@@ -182,7 +165,6 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 		if a, ok := aggByUser[customers[i].UserId]; ok {
 			customers[i].MonthRequests = a.Requests
 			customers[i].MonthQuota = a.Quota
-			customers[i].LastActiveAt = a.LastActive
 		}
 	}
 	grossByUser, err := affiliateGrossByUser(month, ids)
@@ -215,19 +197,17 @@ func GetAffiliateCustomerUsage(inviterId, customerId int, month string) ([]Affil
 	if month == "" {
 		month = MonthKey(time.Now())
 	}
-	start, end, err := MonthRange(month)
-	if err != nil {
+	if _, _, err := MonthRange(month); err != nil {
 		return nil, err
 	}
 
 	var rows []AffiliateModelUsage
-	err = model.LOG_DB.Table("logs").
-		Select("model_name, COUNT(*) as requests, COALESCE(SUM(quota),0) as quota, COALESCE(SUM(prompt_tokens),0) as prompt_tokens, COALESCE(SUM(completion_tokens),0) as completion_tokens").
+	err := model.DB.Table("channel_margin_monthly").
+		Select("model_name, COALESCE(SUM(requests),0) as requests, COALESCE(SUM(revenue_quota),0) as quota, COALESCE(SUM(prompt_tokens),0) as prompt_tokens, COALESCE(SUM(completion_tokens),0) as completion_tokens").
+		Where("month = ?", month).
 		Where("user_id = ?", customerId).
-		Where("type = ?", model.LogTypeConsume).
-		Where("created_at >= ? AND created_at < ?", start, end).
 		Group("model_name").
-		Order("quota DESC").
+		Order("quota DESC, model_name ASC").
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -256,8 +236,7 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 	if month == "" {
 		month = MonthKey(time.Now())
 	}
-	start, end, err := MonthRange(month)
-	if err != nil {
+	if _, _, err := MonthRange(month); err != nil {
 		return nil, err
 	}
 
@@ -289,11 +268,11 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 		Requests int64
 		Quota    int64
 	}
-	err = model.LOG_DB.Table("logs").
-		Select("COUNT(DISTINCT user_id) as active, COUNT(*) as requests, COALESCE(SUM(quota),0) as quota").
+	err := model.DB.Table("channel_margin_monthly").
+		Select("COUNT(DISTINCT user_id) as active, COALESCE(SUM(requests),0) as requests, COALESCE(SUM(revenue_quota),0) as quota").
+		Where("month = ?", month).
 		Where("user_id IN ?", ids).
-		Where("type = ?", model.LogTypeConsume).
-		Where("created_at >= ? AND created_at < ?", start, end).
+		Where("requests > 0").
 		Scan(&row).Error
 	if err != nil {
 		return nil, err
