@@ -140,7 +140,12 @@ function downloadCsv(
 }
 
 // 用户多选面板：搜索框 + 勾选列表。搜索用户与排除用户共用。
-type UserOption = { id: number; username: string }
+type UserOption = {
+  id: number
+  username: string
+  display_name?: string
+  remark?: string
+}
 
 let userOptionsCache: UserOption[] | null = null
 let userOptionsCachedAt = 0
@@ -237,7 +242,11 @@ function UserMultiPicker({
       )
       return
     }
-    onChange([...ids, user.id], { ...names, [user.id]: user.username })
+    const displayName = (user.display_name ?? '').trim()
+    onChange([...ids, user.id], {
+      ...names,
+      [user.id]: displayName || user.username,
+    })
   }
 
   const query = keyword.trim().toLowerCase()
@@ -245,13 +254,20 @@ function UserMultiPicker({
     (user) =>
       !query ||
       String(user.id).includes(query) ||
-      user.username.toLowerCase().includes(query)
+      user.username.toLowerCase().includes(query) ||
+      (user.display_name ?? '').toLowerCase().includes(query) ||
+      (user.remark ?? '').toLowerCase().includes(query)
   )
   // 名单里可能有用户列表还没加载到的 ID（比如手工输入），也要能显示并取消。
   const extras = ids
     .filter((id) => !users.some((user) => user.id === id))
     .filter((id) => !query || String(id).includes(query))
-    .map((id) => ({ id, username: names[id] ?? '' }))
+    .map((id) => ({
+      id,
+      username: names[id] ?? '',
+      display_name: '',
+      remark: '',
+    }))
   const options = [...matched, ...extras]
 
   function commitTyped() {
@@ -260,7 +276,8 @@ function UserMultiPicker({
     const exact = users.find(
       (user) =>
         String(user.id) === raw ||
-        user.username.toLowerCase() === raw.toLowerCase()
+        user.username.toLowerCase() === raw.toLowerCase() ||
+        (user.display_name ?? '').toLowerCase() === raw.toLowerCase()
     )
     if (exact) {
       toggle(exact)
@@ -290,7 +307,7 @@ function UserMultiPicker({
         {label} ({ids.length})
       </button>
       {open && (
-        <div className='bg-card absolute top-full left-0 z-30 mt-1 w-80 rounded-lg border p-3 shadow-lg'>
+        <div className='bg-card absolute top-full left-0 z-30 mt-1 w-96 rounded-lg border p-3 shadow-lg'>
           {ids.length > 0 && (
             <div className='mb-2 flex flex-wrap gap-1'>
               {ids.map((id) => (
@@ -321,7 +338,7 @@ function UserMultiPicker({
               if (e.key === 'Enter') commitTyped()
               if (e.key === 'Escape') setOpen(false)
             }}
-            placeholder={t('搜索用户 ID 或用户名')}
+            placeholder={t('搜索用户 ID / 用户名 / 显示名 / 备注')}
             className='bg-background mb-2 w-full rounded-md border px-2 py-1.5 text-sm'
           />
           {error && <p className='text-destructive mb-2 text-xs'>{error}</p>}
@@ -338,6 +355,10 @@ function UserMultiPicker({
               options.map((user) => {
                 const checked = ids.includes(user.id)
                 const disabled = disabledIds.includes(user.id)
+                const displayName = (user.display_name ?? '').trim()
+                const title = displayName || user.username || t('未命名用户')
+                const showUsername =
+                  Boolean(displayName) && displayName !== user.username
                 return (
                   <button
                     type='button'
@@ -357,10 +378,24 @@ function UserMultiPicker({
                     >
                       {checked ? '✓' : ''}
                     </span>
-                    <span className='min-w-0 flex-1 truncate'>
-                      {user.username || t('未命名用户')}
+                    <span className='min-w-0 flex-1'>
+                      <span className='block truncate'>{title}</span>
+                      {(showUsername || user.remark) && (
+                        <span className='text-muted-foreground block text-[11px] leading-4'>
+                          {showUsername && (
+                            <span className='block truncate'>
+                              用户名 {user.username}
+                            </span>
+                          )}
+                          {user.remark && (
+                            <span className='block break-words'>
+                              备注 {user.remark}
+                            </span>
+                          )}
+                        </span>
+                      )}
                     </span>
-                    <span className='text-muted-foreground text-xs'>
+                    <span className='text-muted-foreground shrink-0 text-xs'>
                       {user.id}
                     </span>
                   </button>
@@ -767,8 +802,9 @@ export function ChannelMargin() {
   // 模型筛选 + 分页都在前端做，和 ai 版一致；导出走全量。
   const filteredItems = useMemo(() => {
     const items = report?.items ?? []
-    if (!filterModel) return items
-    return items.filter((item) => item.model_name === filterModel)
+    const modelQuery = filterModel.trim().toLowerCase()
+    if (!modelQuery) return items
+    return items.filter((item) => item.model_name.toLowerCase() === modelQuery)
   }, [report, filterModel])
 
   const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize))
@@ -1099,21 +1135,36 @@ export function ChannelMargin() {
               hint={t('被排除的用户不计入明细，也不计入上方汇总。')}
             />
 
-            <select
-              value={filterModel}
-              onChange={(e) => {
-                setFilterModel(e.target.value)
-                setPage(1)
-              }}
-              className='bg-background rounded-md border px-2 py-1.5 text-sm'
-            >
-              <option value=''>{t('全部模型')}</option>
-              {reportModelOptions.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+            <div className='relative'>
+              <input
+                list='cm-report-model-options'
+                value={filterModel}
+                onChange={(e) => {
+                  setFilterModel(e.target.value)
+                  setPage(1)
+                }}
+                placeholder={t('全部模型（可手输）')}
+                className='bg-background w-56 rounded-md border px-2 py-1.5 pr-7 text-sm'
+              />
+              {filterModel && (
+                <button
+                  type='button'
+                  onClick={() => {
+                    setFilterModel('')
+                    setPage(1)
+                  }}
+                  className='text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 text-sm'
+                  aria-label={t('清除模型筛选')}
+                >
+                  ×
+                </button>
+              )}
+              <datalist id='cm-report-model-options'>
+                {reportModelOptions.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </div>
 
             <select
               value={month}

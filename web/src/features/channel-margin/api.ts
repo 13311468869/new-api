@@ -201,9 +201,14 @@ export async function updateChannelCostHistory(
 
 // 用户多选面板要一次列出全部用户；接口每页最多 100 条，这里翻页取全。
 export async function listAllUsers(): Promise<
-  { id: number; username: string }[]
+  { id: number; username: string; display_name?: string; remark?: string }[]
 > {
-  const all: { id: number; username: string }[] = []
+  const all: {
+    id: number
+    username: string
+    display_name?: string
+    remark?: string
+  }[] = []
   const seen = new Set<number>()
   for (let page = 1; page <= 20; page++) {
     const res = await api.get('/api/user/search', {
@@ -217,9 +222,16 @@ export async function listAllUsers(): Promise<
       const id = Number((item as { id?: number })?.id ?? 0)
       if (id <= 0 || seen.has(id)) continue
       seen.add(id)
+      const user = item as {
+        username?: string
+        display_name?: string
+        remark?: string
+      }
       all.push({
         id,
-        username: String((item as { username?: string })?.username ?? id),
+        username: String(user.username ?? id),
+        display_name: String(user.display_name ?? ''),
+        remark: String(user.remark ?? ''),
       })
     }
     const total = Number(data?.total ?? 0)
