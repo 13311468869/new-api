@@ -62,8 +62,10 @@ func parseExprUnitPrices(expr string) (float64, float64, bool) {
 type GrossMarginRow struct {
 	ChannelId        int     `json:"channel_id"`
 	ChannelName      string  `json:"channel_name"`
+	ChannelRemark    string  `json:"channel_remark"`
 	UserId           int     `json:"user_id"`
 	Username         string  `json:"username"`
+	UserRemark       string  `json:"user_remark"`
 	ModelName        string  `json:"model_name"`
 	SegmentStart     string  `json:"segment_start"`
 	SegmentEnd       string  `json:"segment_end"`
@@ -225,8 +227,10 @@ func costForAgg(cfg *model.ChannelModelCost, agg logCostAgg) (int64, bool) {
 type marginAcc struct {
 	ChannelId         int
 	ChannelName       string
+	ChannelRemark     string
 	UserId            int
 	Username          string
+	UserRemark        string
 	ModelName         string
 	SegmentStart      string
 	SegmentEnd        string
@@ -248,8 +252,10 @@ func (a *marginAcc) toRow() GrossMarginRow {
 	row := GrossMarginRow{
 		ChannelId:        a.ChannelId,
 		ChannelName:      a.ChannelName,
+		ChannelRemark:    a.ChannelRemark,
 		UserId:           a.UserId,
 		Username:         a.Username,
+		UserRemark:       a.UserRemark,
 		ModelName:        a.ModelName,
 		SegmentStart:     a.SegmentStart,
 		SegmentEnd:       a.SegmentEnd,
@@ -678,6 +684,19 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 	for _, row := range channelRows {
 		channelNames[row.Id] = row.Name
 	}
+	// 备注是展示信息，单独查一次，避免影响渠道名这条主查询；
+	// 测试库没有 remark 列时只是拿不到备注，不影响报表聚合。
+	var channelRemarkRows []struct {
+		Id     int
+		Remark *string
+	}
+	_ = model.DB.Table("channels").Select("id, remark").Scan(&channelRemarkRows).Error
+	channelRemarks := make(map[int]string, len(channelRemarkRows))
+	for _, row := range channelRemarkRows {
+		if row.Remark != nil {
+			channelRemarks[row.Id] = strings.TrimSpace(*row.Remark)
+		}
+	}
 
 	var userRows []struct {
 		Id       int
@@ -687,6 +706,15 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 	userNames := make(map[int]string, len(userRows))
 	for _, row := range userRows {
 		userNames[row.Id] = row.Username
+	}
+	var userRemarkRows []struct {
+		Id     int
+		Remark string
+	}
+	_ = model.DB.Table("users").Select("id, remark").Scan(&userRemarkRows).Error
+	userRemarks := make(map[int]string, len(userRemarkRows))
+	for _, row := range userRemarkRows {
+		userRemarks[row.Id] = strings.TrimSpace(row.Remark)
 	}
 
 	// 客户折扣表很小，一次读进内存；只在日志没记折扣时（老流水）兜底用。
@@ -793,8 +821,10 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 			return &marginAcc{
 				ChannelId:        agg.ChannelId,
 				ChannelName:      channelNames[agg.ChannelId],
+				ChannelRemark:    channelRemarks[agg.ChannelId],
 				UserId:           agg.UserId,
 				Username:         userNames[agg.UserId],
+				UserRemark:       userRemarks[agg.UserId],
 				ModelName:        agg.ModelName,
 				SegmentStart:     agg.SegmentStart,
 				SegmentEnd:       agg.SegmentEnd,
@@ -805,6 +835,7 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 			return &marginAcc{
 				ChannelId:        agg.ChannelId,
 				ChannelName:      channelNames[agg.ChannelId],
+				ChannelRemark:    channelRemarks[agg.ChannelId],
 				ModelName:        agg.ModelName,
 				SegmentStart:     agg.SegmentStart,
 				SegmentEnd:       agg.SegmentEnd,
@@ -815,6 +846,7 @@ func buildGrossMarginReport(filter GrossMarginFilter, aggs []logCostAgg) *GrossM
 			return &marginAcc{
 				UserId:           agg.UserId,
 				Username:         userNames[agg.UserId],
+				UserRemark:       userRemarks[agg.UserId],
 				ModelName:        agg.ModelName,
 				SegmentStart:     agg.SegmentStart,
 				SegmentEnd:       agg.SegmentEnd,

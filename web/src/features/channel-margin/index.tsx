@@ -558,9 +558,15 @@ export function ChannelMargin() {
 
   const [costs, setCosts] = useState<ChannelModelCost[]>([])
   const [costsLoading, setCostsLoading] = useState(false)
-  const [costKeyword, setCostKeyword] = useState('')
+  // 进价配置筛选：渠道 ID、渠道名、模型、备注分开输入，避免一个关键词互相干扰。
+  const [costChannelKeyword, setCostChannelKeyword] = useState('')
+  const [costNameKeyword, setCostNameKeyword] = useState('')
+  const [costModelKeyword, setCostModelKeyword] = useState('')
+  const [costRemarkKeyword, setCostRemarkKeyword] = useState('')
+  const [costPage, setCostPage] = useState(1)
+  const [costPageSize, setCostPageSize] = useState(20)
   const [channelOptions, setChannelOptions] = useState<
-    { id: number; name: string }[]
+    { id: number; name: string; remark?: string }[]
   >([])
 
   // 进价变更历史弹层
@@ -677,6 +683,12 @@ export function ChannelMargin() {
     return map
   }, [channelOptions])
 
+  const channelRemarkById = useMemo(() => {
+    const map = new Map<number, string>()
+    for (const c of channelOptions) map.set(c.id, c.remark ?? '')
+    return map
+  }, [channelOptions])
+
   // 渠道名兜底：月度表里的 channel_name 可能为空（渠道被删或改名前的旧数据），
   // 再用当前渠道列表补一次；都取不到就明确显示「未命名渠道」，不再只剩一个数字。
   function channelLabel(id: number, name?: string): string {
@@ -685,22 +697,57 @@ export function ChannelMargin() {
     return resolved ? `${id} ${resolved}` : `#${id}（未命名渠道）`
   }
 
-  // 进价配置搜索：渠道 ID、渠道名、模型名、备注都参与匹配。
+  // 进价配置搜索：渠道 ID、渠道名、模型名、备注分开匹配，多个条件同时生效。
   const filteredCosts = useMemo(() => {
-    const query = costKeyword.trim().toLowerCase()
-    if (!query) return costs
+    const idQuery = costChannelKeyword.trim()
+    const nameQuery = costNameKeyword.trim().toLowerCase()
+    const modelQuery = costModelKeyword.trim().toLowerCase()
+    const remarkQuery = costRemarkKeyword.trim().toLowerCase()
     return costs.filter((item) => {
       const channelName = (
         channelNameById.get(item.channel_id) ?? ''
       ).toLowerCase()
-      return (
-        channelName.includes(query) ||
-        String(item.channel_id).includes(query) ||
-        item.model_name.toLowerCase().includes(query) ||
-        (item.remark ?? '').toLowerCase().includes(query)
-      )
+      if (idQuery && !String(item.channel_id).includes(idQuery)) return false
+      if (nameQuery && !channelName.includes(nameQuery)) return false
+      if (modelQuery && !item.model_name.toLowerCase().includes(modelQuery)) {
+        return false
+      }
+      if (
+        remarkQuery &&
+        !(item.remark ?? '').toLowerCase().includes(remarkQuery) &&
+        !(channelRemarkById.get(item.channel_id) ?? '')
+          .toLowerCase()
+          .includes(remarkQuery)
+      ) {
+        return false
+      }
+      return true
     })
-  }, [costs, costKeyword, channelNameById])
+  }, [
+    costs,
+    costChannelKeyword,
+    costNameKeyword,
+    costModelKeyword,
+    costRemarkKeyword,
+    channelNameById,
+    channelRemarkById,
+  ])
+
+  const costTotalPages = Math.max(
+    1,
+    Math.ceil(filteredCosts.length / costPageSize)
+  )
+  const costCurrentPage = Math.min(costPage, costTotalPages)
+  const pageCosts = filteredCosts.slice(
+    (costCurrentPage - 1) * costPageSize,
+    costCurrentPage * costPageSize
+  )
+  const hasCostFilter = Boolean(
+    costChannelKeyword.trim() ||
+    costNameKeyword.trim() ||
+    costModelKeyword.trim() ||
+    costRemarkKeyword.trim()
+  )
 
   // 模型下拉的候选来自当前报表，和 ai 版一致：只列这个月真跑过的模型。
   const reportModelOptions = useMemo(() => {
@@ -775,8 +822,14 @@ export function ChannelMargin() {
       t('毛利率'),
     ]
     const rows = filteredItems.map((item) => [
-      channelLabel(item.channel_id, item.channel_name),
-      item.user_id > 0 ? `${item.user_id} ${item.username || ''}`.trim() : '—',
+      `${channelLabel(item.channel_id, item.channel_name)}${
+        item.channel_remark ? `（${item.channel_remark}）` : ''
+      }`,
+      item.user_id > 0
+        ? `${item.user_id} ${item.username || ''}${
+            item.user_remark ? `（${item.user_remark}）` : ''
+          }`.trim()
+        : '—',
       item.model_name,
       segmentText(item.segment_start, item.segment_end),
       String(item.requests),
@@ -1188,14 +1241,30 @@ export function ChannelMargin() {
                       >
                         {dimension !== 'user' && (
                           <td className='px-3 py-2'>
-                            {channelLabel(row.channel_id, row.channel_name)}
+                            <div>
+                              {channelLabel(row.channel_id, row.channel_name)}
+                            </div>
+                            {row.channel_remark && (
+                              <div className='text-muted-foreground text-xs'>
+                                {row.channel_remark}
+                              </div>
+                            )}
                           </td>
                         )}
                         {dimension !== 'channel' && (
                           <td className='px-3 py-2'>
-                            {row.user_id > 0
-                              ? `${row.user_id} ${row.username || ''}`
-                              : '—'}
+                            {row.user_id > 0 ? (
+                              <>
+                                <div>{`${row.user_id} ${row.username || ''}`}</div>
+                                {row.user_remark && (
+                                  <div className='text-muted-foreground text-xs'>
+                                    {row.user_remark}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              '—'
+                            )}
                           </td>
                         )}
                         <td className='px-3 py-2'>{row.model_name}</td>
@@ -1296,15 +1365,36 @@ export function ChannelMargin() {
             </>
           ) : null}
 
-          <div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
-            <h2 className='font-semibold'>{t('渠道进价配置')}</h2>
-            <div className='flex items-center gap-3'>
+          <div className='mb-2 flex flex-wrap items-start justify-between gap-2'>
+            <div className='flex flex-wrap items-center gap-2'>
+              <h2 className='font-semibold'>{t('渠道进价配置')}</h2>
               <input
-                value={costKeyword}
-                onChange={(e) => setCostKeyword(e.target.value)}
-                placeholder={t('搜索渠道 / 渠道名 / 模型 / 备注')}
-                className='bg-background w-64 rounded-md border px-2 py-1.5 text-sm'
+                value={costChannelKeyword}
+                onChange={(e) => setCostChannelKeyword(e.target.value)}
+                placeholder={t('渠道 ID')}
+                inputMode='numeric'
+                className='bg-background w-24 rounded-md border px-2 py-1.5 text-sm'
               />
+              <input
+                value={costNameKeyword}
+                onChange={(e) => setCostNameKeyword(e.target.value)}
+                placeholder={t('渠道名')}
+                className='bg-background w-32 rounded-md border px-2 py-1.5 text-sm'
+              />
+              <input
+                value={costModelKeyword}
+                onChange={(e) => setCostModelKeyword(e.target.value)}
+                placeholder={t('模型')}
+                className='bg-background w-40 rounded-md border px-2 py-1.5 text-sm'
+              />
+              <input
+                value={costRemarkKeyword}
+                onChange={(e) => setCostRemarkKeyword(e.target.value)}
+                placeholder={t('备注')}
+                className='bg-background w-32 rounded-md border px-2 py-1.5 text-sm'
+              />
+            </div>
+            <div className='flex items-center gap-3'>
               <span className='text-muted-foreground text-xs'>
                 {t('{{shown}} / {{total}} 条', {
                   shown: filteredCosts.length,
@@ -1346,10 +1436,15 @@ export function ChannelMargin() {
                 </tr>
               </thead>
               <tbody className='divide-y'>
-                {filteredCosts.map((item) => (
+                {pageCosts.map((item) => (
                   <tr key={`${item.channel_id}-${item.model_name}`}>
                     <td className='px-3 py-2'>
-                      {channelLabel(item.channel_id)}
+                      <div>{channelLabel(item.channel_id)}</div>
+                      {channelRemarkById.get(item.channel_id) && (
+                        <div className='text-muted-foreground text-xs'>
+                          {channelRemarkById.get(item.channel_id)}
+                        </div>
+                      )}
                     </td>
                     <td className='px-3 py-2'>{item.model_name}</td>
                     <td className='text-muted-foreground px-3 py-2 text-xs'>
@@ -1399,7 +1494,7 @@ export function ChannelMargin() {
                       colSpan={8}
                       className='text-muted-foreground py-8 text-center'
                     >
-                      {costKeyword.trim()
+                      {hasCostFilter
                         ? t('没有匹配的进价配置')
                         : t('还没有配置进价')}
                     </td>
@@ -1407,6 +1502,47 @@ export function ChannelMargin() {
                 )}
               </tbody>
             </table>
+          </div>
+
+          <div className='mb-4 flex flex-wrap items-center justify-end gap-2 text-xs'>
+            <span className='text-muted-foreground'>
+              {t('第 {{page}} / {{total}} 页', {
+                page: costCurrentPage,
+                total: costTotalPages,
+              })}
+              {' · '}
+              {t('共 {{count}} 条', { count: filteredCosts.length })}
+            </span>
+            <select
+              value={costPageSize}
+              onChange={(e) => {
+                setCostPageSize(Number(e.target.value))
+                setCostPage(1)
+              }}
+              className='bg-background rounded-md border px-2 py-1'
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>
+                  {t('每页 {{count}} 条', { count: size })}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => setCostPage((p) => Math.max(1, p - 1))}
+              disabled={costCurrentPage <= 1}
+              className='hover:bg-muted rounded-md border px-2 py-1 disabled:opacity-40'
+            >
+              {t('上一页')}
+            </button>
+            <button
+              onClick={() =>
+                setCostPage((p) => Math.min(costTotalPages, p + 1))
+              }
+              disabled={costCurrentPage >= costTotalPages}
+              className='hover:bg-muted rounded-md border px-2 py-1 disabled:opacity-40'
+            >
+              {t('下一页')}
+            </button>
           </div>
 
           <div className='bg-muted/30 rounded-xl border p-4'>

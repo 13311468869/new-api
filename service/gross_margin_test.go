@@ -119,3 +119,50 @@ func TestBidDiscountRatioUsesCustomerDiscount(t *testing.T) {
 		t.Fatalf("配置客户折扣后应显示 0.35，实际 %+v", report.Items)
 	}
 }
+
+// 报表行要带上渠道备注和用户备注，前端才能在名称下面显示备注；
+// 备注查询走独立 SQL，不能影响原有的渠道名/用户名回填。
+func TestGrossMarginRowsIncludeRemarks(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/margin_remark.db"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("打开 sqlite 失败: %v", err)
+	}
+	previous := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		if sqlDB, err := db.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		model.DB = previous
+	})
+	if err := db.Exec("CREATE TABLE channels (id bigint, name varchar(191), remark varchar(255))").Error; err != nil {
+		t.Fatalf("建 channels 失败: %v", err)
+	}
+	if err := db.Exec("CREATE TABLE users (id bigint, username varchar(191), remark varchar(255))").Error; err != nil {
+		t.Fatalf("建 users 失败: %v", err)
+	}
+	if err := db.Exec("INSERT INTO channels (id, name, remark) VALUES (7, '主力渠道', '华东线路')").Error; err != nil {
+		t.Fatalf("写 channels 失败: %v", err)
+	}
+	if err := db.Exec("INSERT INTO users (id, username, remark) VALUES (11, 'alice', '南京萱一')").Error; err != nil {
+		t.Fatalf("写 users 失败: %v", err)
+	}
+
+	aggs := []logCostAgg{{
+		ChannelId: 7, ModelName: "glm-5.2", UserId: 11,
+		DiscountRatio: 1, GroupRatio: 1, Requests: 1, RevenueQuota: 100,
+	}}
+	report := buildGrossMarginReport(GrossMarginFilter{
+		Start: 1, End: 2, Dimension: GrossMarginDimensionChannelUser,
+	}, aggs)
+	if len(report.Items) != 1 {
+		t.Fatalf("期望 1 行，实际 %d", len(report.Items))
+	}
+	item := report.Items[0]
+	if item.ChannelRemark != "华东线路" {
+		t.Fatalf("期望渠道备注 华东线路，实际 %q", item.ChannelRemark)
+	}
+	if item.UserRemark != "南京萱一" {
+		t.Fatalf("期望用户备注 南京萱一，实际 %q", item.UserRemark)
+	}
+}

@@ -39,8 +39,10 @@ export type GrossMarginDimension = 'channel' | 'channel_user' | 'user'
 export type GrossMarginRow = {
   channel_id: number
   channel_name: string
+  channel_remark: string
   user_id: number
   username: string
+  user_remark: string
   model_name: string
   segment_start: string
   segment_end: string
@@ -242,10 +244,13 @@ export async function recomputeGrossMarginMonth(month: string): Promise<void> {
 // 渠道列表只用来做下拉提示和渠道名回填，失败不影响主流程。
 // /api/channel/ 是分页接口（默认每页 10 条），必须逐页取全，否则后面的渠道会显示成「未命名渠道」。
 export async function getChannelOptions(): Promise<
-  { id: number; name: string }[]
+  { id: number; name: string; remark?: string }[]
 > {
   try {
-    const byId = new Map<number, { id: number; name: string }>()
+    const byId = new Map<
+      number,
+      { id: number; name: string; remark?: string }
+    >()
     const pageSize = 100
 
     for (let page = 1; page <= 20; page++) {
@@ -254,16 +259,20 @@ export async function getChannelOptions(): Promise<
       })
       const data = res.data?.data
       if (Array.isArray(data)) {
-        return data as { id: number; name: string }[]
+        return data as { id: number; name: string; remark?: string }[]
       }
 
       const items = data?.items
       if (!Array.isArray(items) || items.length === 0) break
 
       for (const item of items) {
-        const channel = item as { id?: number; name?: string }
+        const channel = item as { id?: number; name?: string; remark?: string }
         if (channel.id && channel.name) {
-          byId.set(channel.id, { id: channel.id, name: channel.name })
+          byId.set(channel.id, {
+            id: channel.id,
+            name: channel.name,
+            remark: channel.remark ?? '',
+          })
         }
       }
 
