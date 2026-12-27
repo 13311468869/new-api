@@ -35,7 +35,8 @@ import { useLogsViewScope } from '../usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 const DAY_MS = 24 * 60 * 60 * 1000
-const DEFAULT_MAX_RANGE_DAYS = 365
+const MAX_LOG_RANGE_DAYS = 15
+const DEFAULT_MAX_RANGE_DAYS = MAX_LOG_RANGE_DAYS
 const POLL_INTERVAL_MS = 2000
 
 type ExportPhase = 'idle' | 'running' | 'done' | 'failed'
@@ -70,7 +71,10 @@ export function ExportLogsDialog() {
 
   if (!canManageScope && status?.log_export_enabled === false) return null
 
-  const maxDays = status?.log_max_range_days || DEFAULT_MAX_RANGE_DAYS
+  const maxDays = Math.min(
+    status?.log_max_range_days || DEFAULT_MAX_RANGE_DAYS,
+    MAX_LOG_RANGE_DAYS
+  )
   const startMs = range.start?.getTime()
   const endMs = range.end?.getTime()
   let rangeError: string | null = null

@@ -57,6 +57,7 @@ export function CompactDateTimeRangePicker({
   const [open, setOpen] = useState(false)
   const [draftStart, setDraftStart] = useState(toInputValue(start))
   const [draftEnd, setDraftEnd] = useState(toInputValue(end))
+  const [rangeError, setRangeError] = useState('')
 
   const label = useMemo(() => {
     if (!start && !end) return t('Date Range')
@@ -77,19 +78,32 @@ export function CompactDateTimeRangePicker({
     if (nextOpen) {
       setDraftStart(toInputValue(start))
       setDraftEnd(toInputValue(end))
+      setRangeError('')
     }
     setOpen(nextOpen)
   }
 
   const applyDraft = () => {
-    onChange({
-      start: fromInputValue(draftStart),
-      end: fromInputValue(draftEnd),
-    })
+    const nextStart = fromInputValue(draftStart)
+    const nextEnd = fromInputValue(draftEnd)
+    if (nextStart && nextEnd && nextEnd.getTime() < nextStart.getTime()) {
+      setRangeError(t('结束时间不能早于开始时间'))
+      return
+    }
+    if (
+      nextStart &&
+      nextEnd &&
+      nextEnd.getTime() - nextStart.getTime() > 15 * 24 * 60 * 60 * 1000
+    ) {
+      setRangeError(t('单次查询最多 15 天，请缩小时间范围'))
+      return
+    }
+    setRangeError('')
+    onChange({ start: nextStart, end: nextEnd })
     setOpen(false)
   }
 
-  const applyPreset = (kind: 'today' | '7d' | 'week' | '30d' | 'month') => {
+  const applyPreset = (kind: 'today' | '7d' | 'week' | '15d') => {
     const now = dayjs()
     const presets = {
       today: {
@@ -104,18 +118,15 @@ export function CompactDateTimeRangePicker({
         start: now.startOf('week').toDate(),
         end: now.endOf('week').toDate(),
       },
-      '30d': {
-        start: now.subtract(29, 'day').startOf('day').toDate(),
+      '15d': {
+        start: now.subtract(14, 'day').startOf('day').toDate(),
         end: now.endOf('day').toDate(),
-      },
-      month: {
-        start: now.startOf('month').toDate(),
-        end: now.endOf('month').toDate(),
       },
     }
     const range = presets[kind]
     setDraftStart(toInputValue(range.start))
     setDraftEnd(toInputValue(range.end))
+    setRangeError('')
     onChange(range)
     setOpen(false)
   }
@@ -212,20 +223,18 @@ export function CompactDateTimeRangePicker({
               variant='secondary'
               size='sm'
               className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('30d')}
+              onClick={() => applyPreset('15d')}
             >
-              {t('30 Days')}
-            </Button>
-            <Button
-              type='button'
-              variant='secondary'
-              size='sm'
-              className='h-7 flex-1 px-2 text-xs'
-              onClick={() => applyPreset('month')}
-            >
-              {t('Current month')}
+              {t('15 Days')}
             </Button>
           </div>
+
+          <div className='text-muted-foreground text-xs'>
+            {t('单次查询最多 15 天')}
+          </div>
+          {rangeError ? (
+            <div className='text-destructive text-xs'>{rangeError}</div>
+          ) : null}
 
           <div className='flex justify-end'>
             <Button size='sm' className='h-8' onClick={applyDraft}>

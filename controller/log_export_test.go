@@ -162,32 +162,36 @@ func TestLogExportRules(t *testing.T) {
 	t.Cleanup(func() { *logSetting = previousSetting })
 	recent := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-2*24*3600, now)
 	tooLong := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-366*24*3600, now)
+	tooLongForLogs := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-20*24*3600, now)
 
 	t.Run("time range", func(t *testing.T) {
 		rejected := callLogHandler(t, ExportAllLogs, 3, common.RoleAdminUser, tooLong)
 		require.Len(t, rejected, 1)
 		assert.Equal(t, false, rejected[0]["success"])
 		assert.Equal(t, "The time range cannot exceed {{days}} days", rejected[0]["message_key"])
-		assert.Equal(t, map[string]any{"days": float64(365)}, rejected[0]["message_params"])
+		assert.Equal(t, map[string]any{"days": float64(15)}, rejected[0]["message_params"])
 
 		assert.Equal(t, false, callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, tooLong)[0]["success"])
 		assert.Equal(t, false, callLogHandler(t, GetLogsSelfStat, 1, common.RoleCommonUser, tooLong)[0]["success"])
-		assert.Equal(t, true, callLogHandler(t, GetUserLogs, 3, common.RoleAdminUser, tooLong)[0]["success"], "administrators search their own logs without a limit")
+		assert.Equal(t, false, callLogHandler(t, GetUserLogs, 3, common.RoleAdminUser, tooLong)[0]["success"], "administrators are also capped on the log page")
+		assert.Equal(t, false, callLogHandler(t, GetAllLogs, 3, common.RoleAdminUser, tooLong)[0]["success"])
+		assert.Equal(t, false, callLogHandler(t, GetLogsStat, 3, common.RoleAdminUser, tooLong)[0]["success"])
+		assert.Equal(t, false, callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, tooLongForLogs)[0]["success"])
 
-		// The dashboard follows the same range instead of its old one-month limit.
+		// The dashboard follows the global range instead of the log page's 15-day cap.
 		fortyDays := fmt.Sprintf("start_timestamp=%d&end_timestamp=%d", now-40*24*3600, now)
 		for _, handler := range []gin.HandlerFunc{GetUserQuotaDates, GetUserFlowQuotaDates} {
 			assert.Equal(t, "The time range cannot exceed {{days}} days", callLogHandler(t, handler, 1, common.RoleCommonUser, tooLong)[0]["message_key"])
 			assert.Equal(t, true, callLogHandler(t, handler, 1, common.RoleCommonUser, fortyDays)[0]["success"])
 		}
 
-		// Without a start, a user's search reaches back the whole range.
+		// Without a start, a user's search reaches back the 15-day log window.
 		listed := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, "")[0]
 		assert.Equal(t, true, listed["success"])
 		assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
 
 		logSetting.MaxRangeDays = 400
-		assert.Equal(t, true, callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, tooLong)[0]["success"])
+		assert.Equal(t, false, callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, tooLong)[0]["success"], "the log page stays capped at 15 days even if the global range grows")
 		logSetting.MaxRangeDays = previousSetting.MaxRangeDays
 	})
 

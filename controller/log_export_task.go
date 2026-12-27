@@ -43,7 +43,7 @@ func CreateUserLogExportTask(c *gin.Context) {
 
 func createLogExportTask(c *gin.Context, all bool) {
 	filter := logFilterFromQuery(c, all)
-	startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
+	startTimestamp, err := limitLogQueryRange(filter.StartTimestamp, filter.EndTimestamp)
 	if err != nil {
 		common.ApiError(c, err)
 		return

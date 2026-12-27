@@ -38,9 +38,10 @@ func logFilterFromQuery(c *gin.Context, admin bool) model.LogFilter {
 	return filter
 }
 
-// limitLogTimeRange returns the start of a log or dashboard search kept within
-// the longest log time range. A missing start reaches back the whole range, and
-// time after now does not count toward it.
+// limitLogTimeRange returns the start of a dashboard search kept within the
+// longest dashboard time range. A missing start reaches back the whole range,
+// and time after now does not count toward it. Logs use the stricter
+// limitLogQueryRange below so the log page never scans a whole year.
 func limitLogTimeRange(startTimestamp int64, endTimestamp int64) (int64, error) {
 	maxRange := operation_setting.GetLogSetting().MaxRangeSeconds()
 	end := common.GetTimestamp()
@@ -56,9 +57,45 @@ func limitLogTimeRange(startTimestamp int64, endTimestamp int64) (int64, error) 
 	return startTimestamp, nil
 }
 
+// 日志页单次最多查 15 天，避免在千万级 logs 表上做长跨度扫描。
+// 这里单独做一个日志专用上限，不直接改全局 MaxRangeDays：仪表盘的
+// usedata 查询仍用 limitLogTimeRange，保持原有行为。
+const logQueryMaxRangeDays = 15
+
+func logQueryRangeSeconds() int64 {
+	hardLimit := int64(logQueryMaxRangeDays) * 24 * 60 * 60
+	configured := operation_setting.GetLogSetting().MaxRangeSeconds()
+	if configured > 0 && configured < hardLimit {
+		return configured
+	}
+	return hardLimit
+}
+
+func limitLogQueryRange(startTimestamp int64, endTimestamp int64) (int64, error) {
+	maxRange := logQueryRangeSeconds()
+	end := common.GetTimestamp()
+	if endTimestamp != 0 {
+		end = min(end, endTimestamp)
+	}
+	if startTimestamp == 0 {
+		return end - maxRange, nil
+	}
+	if end-startTimestamp > maxRange {
+		return 0, common.NewMessage("The time range cannot exceed {{days}} days", map[string]any{"days": maxRange / (24 * 60 * 60)})
+	}
+	return startTimestamp, nil
+}
+
 func GetAllLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	logs, total, err := model.GetAllLogs(logFilterFromQuery(c, true), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	filter := logFilterFromQuery(c, true)
+	startTimestamp, err := limitLogQueryRange(filter.StartTimestamp, filter.EndTimestamp)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	filter.StartTimestamp = startTimestamp
+	logs, total, err := model.GetAllLogs(filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -77,14 +114,12 @@ func GetAllLogs(c *gin.Context) {
 func GetUserLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	filter := logFilterFromQuery(c, false)
-	if c.GetInt("role") < common.RoleAdminUser {
-		startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		filter.StartTimestamp = startTimestamp
+	startTimestamp, err := limitLogQueryRange(filter.StartTimestamp, filter.EndTimestamp)
+	if err != nil {
+		common.ApiError(c, err)
+		return
 	}
+	filter.StartTimestamp = startTimestamp
 	logs, total, err := model.GetUserLogsForRole(c.GetInt("id"), filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), c.GetInt("role"))
 	if err != nil {
 		common.ApiError(c, err)
@@ -112,11 +147,11 @@ func ExportUserLogs(c *gin.Context) {
 
 // exportLogs writes one JSON log per line, newest first, and ends with an API
 // response object: success with the log count, or the failure. Each user runs
-// one export at a time, and every export stays within the longest log time
+// one export at a time, and every export stays within the 15-day log query
 // range.
 func exportLogs(c *gin.Context, all bool) {
 	filter := logFilterFromQuery(c, all)
-	startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
+	startTimestamp, err := limitLogQueryRange(filter.StartTimestamp, filter.EndTimestamp)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -211,6 +246,11 @@ func GetLogsStat(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
+	startTimestamp, err := limitLogQueryRange(startTimestamp, endTimestamp)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	tokenName := c.Query("token_name")
 	username := c.Query("username")
 	modelName := c.Query("model_name")
@@ -239,12 +279,10 @@ func GetLogsSelfStat(c *gin.Context) {
 	logType, _ := strconv.Atoi(c.Query("type"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	if c.GetInt("role") < common.RoleAdminUser {
-		var err error
-		if startTimestamp, err = limitLogTimeRange(startTimestamp, endTimestamp); err != nil {
-			common.ApiError(c, err)
-			return
-		}
+	startTimestamp, err := limitLogQueryRange(startTimestamp, endTimestamp)
+	if err != nil {
+		common.ApiError(c, err)
+		return
 	}
 	tokenName := c.Query("token_name")
 	modelName := c.Query("model_name")
