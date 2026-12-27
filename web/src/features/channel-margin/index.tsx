@@ -1135,16 +1135,21 @@ export function ChannelMargin() {
               hint={t('被排除的用户不计入明细，也不计入上方汇总。')}
             />
 
-            <div className='relative'>
-              <input
-                list='cm-report-model-options'
+            <div className='flex items-center gap-1'>
+              <Combobox
+                options={reportModelOptions.map((name) => ({
+                  value: name,
+                  label: name,
+                }))}
                 value={filterModel}
-                onChange={(e) => {
-                  setFilterModel(e.target.value)
+                onValueChange={(value) => {
+                  setFilterModel(value ?? '')
                   setPage(1)
                 }}
                 placeholder={t('全部模型（可手输）')}
-                className='bg-background w-56 rounded-md border px-2 py-1.5 pr-7 text-sm'
+                searchPlaceholder={t('搜索模型')}
+                allowCustomValue
+                className='w-[400px]'
               />
               {filterModel && (
                 <button
@@ -1153,17 +1158,12 @@ export function ChannelMargin() {
                     setFilterModel('')
                     setPage(1)
                   }}
-                  className='text-muted-foreground hover:text-foreground absolute top-1/2 right-2 -translate-y-1/2 text-sm'
+                  className='text-muted-foreground hover:text-foreground flex size-8 shrink-0 items-center justify-center rounded-md border text-sm'
                   aria-label={t('清除模型筛选')}
                 >
                   ×
                 </button>
               )}
-              <datalist id='cm-report-model-options'>
-                {reportModelOptions.map((name) => (
-                  <option key={name} value={name} />
-                ))}
-              </datalist>
             </div>
 
             <select
