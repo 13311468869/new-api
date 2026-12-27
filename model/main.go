@@ -380,6 +380,7 @@ func migrateDB() error {
 		&AuthzRole{},
 		&UserAccessToken{},
 		&UserModelDiscount{},
+		&ReferrerCommissionConfig{},
 		&ChannelMarginMonthly{},
 		&ChannelMarginMonthlyMeta{},
 		&RelayRequestPayload{},

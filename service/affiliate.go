@@ -50,18 +50,33 @@ type customerDiscountAggRow struct {
 	Min    float64
 }
 
-// 推荐人提成口径：毛利 × 25% × (1 - 6.9%)。
-// 25% 是提成比例，6.9% 是税费成本；改比例时前后端提示会跟着变。
+// 推荐人提成口径：毛利 × 提成比例 × (1 - 税费点数)。
+// 费率来自 referrer_commission_configs；没有配置的推荐人沿用 25% / 6.9%，
+// 保证存量用户的提成金额不变。
 const (
-	AffiliateCommissionRate    = 0.25
-	AffiliateCommissionTaxRate = 0.069
+	AffiliateCommissionRate    = model.DefaultReferrerCommissionRate
+	AffiliateCommissionTaxRate = model.DefaultReferrerCommissionTaxRate
 )
 
-func AffiliateCommissionQuota(grossQuota int64) int64 {
+func AffiliateCommissionQuota(grossQuota int64, commissionRate float64, taxRate float64) int64 {
 	if grossQuota <= 0 {
 		return 0
 	}
-	return int64(math.Round(float64(grossQuota) * AffiliateCommissionRate * (1 - AffiliateCommissionTaxRate)))
+	return int64(math.Round(float64(grossQuota) * commissionRate * (1 - taxRate)))
+}
+
+// affiliateCommissionRates 返回某个推荐人的提成比例和税费点数。
+// 查询配置失败时直接报错，不用默认值掩盖数据库异常；
+// 只有确实没有配置行时才回退默认值。
+func affiliateCommissionRates(referrerId int) (float64, float64, error) {
+	cfg, err := model.GetReferrerCommissionConfig(referrerId)
+	if err != nil {
+		return 0, 0, err
+	}
+	if cfg == nil {
+		return AffiliateCommissionRate, AffiliateCommissionTaxRate, nil
+	}
+	return cfg.CommissionRate, cfg.TaxRate, nil
 }
 
 // affiliateGrossByUser 汇总指定月份、指定客户各自的毛利。
@@ -171,10 +186,14 @@ func GetAffiliateCustomers(inviterId int, month string, page, pageSize int) ([]A
 	if err != nil {
 		return nil, 0, err
 	}
+	commissionRate, commissionTaxRate, err := affiliateCommissionRates(inviterId)
+	if err != nil {
+		return nil, 0, err
+	}
 	for i := range customers {
 		gross := grossByUser[customers[i].UserId]
 		customers[i].MonthGrossQuota = gross
-		customers[i].MonthCommissionQuota = AffiliateCommissionQuota(gross)
+		customers[i].MonthCommissionQuota = AffiliateCommissionQuota(gross, commissionRate, commissionTaxRate)
 	}
 	return customers, total, nil
 }
@@ -240,10 +259,13 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 		return nil, err
 	}
 
-	summary := &AffiliateSummary{
-		CommissionRate:    AffiliateCommissionRate,
-		CommissionTaxRate: AffiliateCommissionTaxRate,
+	summary := &AffiliateSummary{}
+	commissionRate, commissionTaxRate, err := affiliateCommissionRates(inviterId)
+	if err != nil {
+		return nil, err
 	}
+	summary.CommissionRate = commissionRate
+	summary.CommissionTaxRate = commissionTaxRate
 	if err := model.DB.Model(&model.User{}).
 		Where("inviter_id = ?", inviterId).
 		Count(&summary.TotalCustomers).Error; err != nil {
@@ -268,7 +290,7 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 		Requests int64
 		Quota    int64
 	}
-	err := model.DB.Table("channel_margin_monthly").
+	err = model.DB.Table("channel_margin_monthly").
 		Select("COUNT(DISTINCT user_id) as active, COALESCE(SUM(requests),0) as requests, COALESCE(SUM(revenue_quota),0) as quota").
 		Where("month = ?", month).
 		Where("user_id IN ?", ids).
@@ -291,7 +313,7 @@ func GetAffiliateSummary(inviterId int, month string) (*AffiliateSummary, error)
 		}
 	}
 	summary.MonthGrossQuota = totalGross
-	summary.MonthCommissionQuota = AffiliateCommissionQuota(totalGross)
+	summary.MonthCommissionQuota = AffiliateCommissionQuota(totalGross, commissionRate, commissionTaxRate)
 	return summary, nil
 }
 

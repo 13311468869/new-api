@@ -11,7 +11,7 @@ export type AffiliateCustomer = {
   created_at: number
   month_requests: number
   month_quota: number
-  // 本月毛利与推荐人提成；提成 = 毛利 × 25% × (1 - 6.9%)。
+  // 本月毛利与推荐人提成；提成 = 毛利 × 推荐人提成比例 × (1 - 推荐人税费点数)。
   month_gross_quota: number
   month_commission_quota: number
   last_active_at: number

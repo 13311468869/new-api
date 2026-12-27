@@ -122,6 +122,11 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/2fa/stats":                          accessTokenScopeRule("user:read"),
 	"DELETE /api/user/:id/2fa":                         accessTokenScopeRule("user:write"),
 
+	// router/api-router.go: /api/affiliate (admin)
+	"GET /api/affiliate/configs":     accessTokenScopeRule("billing:read"),
+	"GET /api/affiliate/configs/:id": accessTokenScopeRule("billing:read"),
+	"PUT /api/affiliate/configs":     accessTokenScopeRule("billing:write"),
+
 	// router/api-router.go: /api/subscription
 	"GET /api/subscription/plans":                                    accessTokenScopeRule("wallet:read"),
 	"GET /api/subscription/self":                                     accessTokenScopeRule("wallet:read"),

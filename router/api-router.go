@@ -247,6 +247,15 @@ func SetApiRouter(router *gin.Engine) {
 			subscriptionAdminRoute.DELETE("/user_subscriptions/:id", controller.AdminDeleteUserSubscription)
 		}
 
+		// 推荐人提成配置（管理员维护；只影响「我的客户」提成展示）。
+		affiliateAdminRoute := apiRouter.Group("/affiliate")
+		affiliateAdminRoute.Use(middleware.AdminAuth())
+		{
+			affiliateAdminRoute.GET("/configs", controller.AdminListReferrerCommissionConfigs)
+			affiliateAdminRoute.GET("/configs/:id", controller.AdminGetReferrerCommissionConfig)
+			affiliateAdminRoute.PUT("/configs", controller.AdminUpdateReferrerCommissionConfig)
+		}
+
 		// Subscription payment callbacks (no auth)
 		apiRouter.POST("/subscription/epay/notify", anonymousRequestBodyLimit, controller.SubscriptionEpayNotify)
 		apiRouter.GET("/subscription/epay/notify", controller.SubscriptionEpayNotify)
