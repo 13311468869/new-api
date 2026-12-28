@@ -381,6 +381,12 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
+	// External usage reporting uses a tiny separate read pool so slow customer
+	// queries do not consume inference connections.
+	if err := model.InitOpenAPIUsageDB(); err != nil {
+		common.SysError(common.LogText("failed to initialize openapi usage database: %s", err.Error()))
+		model.OpenAPIUsageDB = model.LOG_DB
+	}
 
 	// Initialize Redis
 	err = common.InitRedisClient()
