@@ -241,17 +241,19 @@ export function UserDiscountSheet(props: Props) {
               {rows.map((row) => (
                 <div key={row.key} className='bg-background/60 rounded-xl border p-3'>
                   <div className='flex items-center gap-2'>
-                    <Combobox
-                      options={modelOptions}
-                      value={row.model_name}
-                      onValueChange={(value) =>
-                        updateRow(row.key, { model_name: value ?? '' })
-                      }
-                      placeholder={t('模型名，例如 gpt-4o；* 表示全部模型')}
-                      searchPlaceholder={t('搜索或直接输入模型名')}
-                      allowCustomValue
-                      className='flex-1 font-mono'
-                    />
+                    <div className='min-w-0 flex-1'>
+                      <Combobox
+                        options={modelOptions}
+                        value={row.model_name}
+                        onValueChange={(value) =>
+                          updateRow(row.key, { model_name: value ?? '' })
+                        }
+                        placeholder={t('模型名，例如 gpt-4o；* 表示全部模型')}
+                        searchPlaceholder={t('搜索或直接输入模型名')}
+                        allowCustomValue
+                        className='w-full font-mono'
+                      />
+                    </div>
                     <Button
                       variant='ghost'
                       size='icon'
